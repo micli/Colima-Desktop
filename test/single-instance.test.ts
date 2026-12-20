@@ -1,16 +1,17 @@
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const test = require('node:test');
-const { acquireSingleInstanceLock, showOrCreateWindow } = require('../src/single-instance');
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { mock } from 'node:test';
+import type { App } from 'electron';
+import { acquireSingleInstanceLock, showOrCreateWindow } from '../src/single-instance';
 
 test('all profiles use the same lock directory and restore their user data path', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-desktop-lock-'));
-  const originalUserInfo = os.userInfo;
-  os.userInfo = () => ({ homedir: home });
+  const user = os.userInfo();
+  const mocked = mock.method(os, 'userInfo', () => ({ ...user, homedir: home }));
   try {
-    function fakeApp(profile, outcome) {
+    function fakeApp(profile: string, outcome: boolean | Error): Pick<App, 'getPath' | 'setPath' | 'requestSingleInstanceLock'> & { paths: string[] } {
       return {
         paths: [],
         getPath: () => profile,
@@ -28,19 +29,20 @@ test('all profiles use the same lock directory and restore their user data path'
     assert.equal(first.paths[0], second.paths[0]);
     assert.equal(first.paths[1], '/profile-a');
     assert.equal(second.paths[1], '/profile-b');
+    assert.ok(first.paths[0]);
     assert.ok(fs.existsSync(first.paths[0]));
 
     const failing = fakeApp('/profile-c', new Error('lock failure'));
     assert.throws(() => acquireSingleInstanceLock(failing), /lock failure/);
     assert.equal(failing.paths[1], '/profile-c');
   } finally {
-    os.userInfo = originalUserInfo;
+    mocked.mock.restore();
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
 test('a repeated launch restores, shows, and focuses the existing window', () => {
-  const calls = [];
+  const calls: string[] = [];
   const window = {
     isMinimized: () => true,
     isVisible: () => false,

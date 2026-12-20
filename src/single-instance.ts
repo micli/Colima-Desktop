@@ -1,8 +1,9 @@
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { App, BrowserWindow } from 'electron';
 
-function acquireSingleInstanceLock(app) {
+export function acquireSingleInstanceLock(app: Pick<App, 'getPath' | 'setPath' | 'requestSingleInstanceLock'>): boolean {
   const home = os.userInfo().homedir;
   const directory = process.platform === 'darwin'
     ? path.join(home, 'Library', 'Application Support', 'colima-desktop')
@@ -19,8 +20,11 @@ function acquireSingleInstanceLock(app) {
   }
 }
 
-function showOrCreateWindow(BrowserWindow, createWindow) {
-  const window = BrowserWindow.getAllWindows()[0];
+export function showOrCreateWindow(
+  browserWindow: { getAllWindows(): Pick<BrowserWindow, 'isMinimized' | 'isVisible' | 'restore' | 'show' | 'focus'>[] },
+  createWindow: () => void
+): void {
+  const window = browserWindow.getAllWindows()[0];
   if (!window) {
     createWindow();
     return;
@@ -30,4 +34,3 @@ function showOrCreateWindow(BrowserWindow, createWindow) {
   window.focus();
 }
 
-module.exports = { acquireSingleInstanceLock, showOrCreateWindow };

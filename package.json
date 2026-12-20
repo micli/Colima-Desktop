@@ -2,10 +2,14 @@
   "name": "colima-desktop",
   "version": "0.1.0",
   "description": "A desktop interface for Colima on macOS and Linux",
-  "main": "src/main.js",
+  "main": "dist/main.js",
   "scripts": {
-    "start": "electron .",
-    "test": "node --test"
+    "build": "npm run typecheck && npm run build:main && npm run build:renderer",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "esbuild src/renderer/main.tsx --bundle --platform=browser --format=iife --jsx=automatic --target=chrome140 --minify --outfile=dist/renderer.js && node -e \"require('node:fs').copyFileSync('src/index.html', 'dist/index.html')\"",
+    "start": "npm run build && electron .",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist/tests/test/*.test.js"
   },
   "repository": {
     "type": "git",
@@ -16,7 +20,16 @@
   "engines": {
     "node": ">=22"
   },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
   "devDependencies": {
-    "electron": "45.7.0"
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.7.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
   }
 }

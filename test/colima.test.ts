@@ -1,12 +1,13 @@
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const test = require('node:test');
-const { ColimaError, commandEnvironment, createColima, parseInstances } = require('../src/colima');
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { ColimaError, commandEnvironment, createColima, parseInstances } from '../src/colima';
+import type { TranslationKey } from '../src/i18n';
 
-const executable = path.join(__dirname, 'fixtures', 'colima');
-const hasKey = (key) => (error) => error instanceof ColimaError && error.key === key;
+const executable = path.resolve(__dirname, '../../../test/fixtures/colima');
+const hasKey = (key: TranslationKey) => (error: unknown): boolean => error instanceof ColimaError && error.key === key;
 const environment = { ...process.env };
 delete environment.FAKE_COLIMA_ERROR;
 delete environment.FAKE_COLIMA_LIST;
@@ -50,7 +51,7 @@ test('reads actual command output and passes profile names as one argument', asy
     version: 'colima version v0.10.3'
   });
   await colima.perform('stop', 'default; echo unsafe');
-  const commands = fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+  const commands: { args: string[]; profileEnv: string | null }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(commands.length, 3);
   assert.ok(commands.some((command) => command.args.join(' ') === 'list --json'));
   assert.ok(commands.some((command) => command.args.join(' ') === 'version'));
@@ -67,5 +68,6 @@ test('reports invalid actions, invalid profiles, missing commands and command er
   await assert.rejects(createColima({
     executable,
     environment: { ...environment, FAKE_COLIMA_ERROR: 'lima is missing' }
-  }).snapshot(), (error) => hasKey('errorCommand')(error) && error.parameters.detail.includes('lima is missing'));
+  }).snapshot(), (error: unknown) => error instanceof ColimaError &&
+    error.key === 'errorCommand' && String(error.parameters.detail).includes('lima is missing'));
 });

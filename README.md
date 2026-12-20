@@ -2,7 +2,7 @@
 
 Colima Desktop 是面向 macOS 和 Linux 的开源桌面应用，为
 [Colima](https://github.com/abiosoft/colima) 提供图形界面。
-当前版本是基础框架，可以查看实例、启动默认实例以及启动或停止已有实例。
+应用基于 Electron、React 和 TypeScript，可以查看实例、启动默认实例以及启动或停止已有实例。
 
 ## 开始使用
 
@@ -45,6 +45,14 @@ git diff --submodule
 ```
 
 ## 开发和测试
+
+`npm start` 会先执行 TypeScript 类型检查并构建 Electron 主进程、预加载脚本和 React 界面。
+也可以分别运行以下命令：
+
+```bash
+npm run typecheck
+npm run build
+```
 
 ```bash
 npm test

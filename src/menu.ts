@@ -1,10 +1,14 @@
-const { translate } = require('./i18n');
+import type { MenuItemConstructorOptions } from 'electron';
+import { translate } from './i18n';
+import type { TranslationKey } from './i18n';
 
-function menuTemplate(locale, platform = process.platform) {
-  const item = (role, key) => ({ role, label: translate(locale, key) });
-  const separator = () => ({ type: 'separator' });
+export function menuTemplate(locale: unknown, platform: NodeJS.Platform = process.platform): MenuItemConstructorOptions[] {
+  const item = (role: MenuItemConstructorOptions['role'], key: TranslationKey): MenuItemConstructorOptions => (
+    { role, label: translate(locale, key) }
+  );
+  const separator = (): MenuItemConstructorOptions => ({ type: 'separator' });
   const isMac = platform === 'darwin';
-  const menus = [];
+  const menus: MenuItemConstructorOptions[] = [];
 
   if (isMac) {
     menus.push({
@@ -51,4 +55,3 @@ function menuTemplate(locale, platform = process.platform) {
   return menus;
 }
 
-module.exports = { menuTemplate };

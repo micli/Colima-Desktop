@@ -4,6 +4,14 @@ const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
 
+class ColimaError extends Error {
+  constructor(key, parameters = {}) {
+    super(key);
+    this.key = key;
+    this.parameters = parameters;
+  }
+}
+
 function commandEnvironment(environment = process.env, platform = process.platform) {
   const env = { ...environment };
   delete env.COLIMA_PROFILE;
@@ -19,11 +27,11 @@ function parseInstances(output) {
     try {
       instance = JSON.parse(line);
     } catch (error) {
-      throw new Error(`Colima 返回的第 ${index + 1} 行不是有效的 JSON：${error.message}`);
+      throw new ColimaError('errorInvalidJson', { line: index + 1, detail: error.message });
     }
     if (!instance || typeof instance !== 'object' || Array.isArray(instance) ||
         typeof instance.name !== 'string' || !instance.name.trim()) {
-      throw new Error(`Colima 返回的第 ${index + 1} 行缺少有效的实例名称。`);
+      throw new ColimaError('errorInvalidInstance', { line: index + 1 });
     }
     return instance;
   });
@@ -43,15 +51,15 @@ function createColima({ executable = 'colima', environment = process.env, platfo
       return stdout;
     } catch (error) {
       if (error.code === 'ENOENT') {
-        throw new Error('未找到 Colima。请先安装 Colima 及其依赖项，然后刷新。');
+        throw new ColimaError('errorMissing');
       }
       if (error.killed) {
-        throw new Error('Colima 命令超时，请检查 Colima 的状态后重试。');
+        throw new ColimaError('errorTimeout');
       }
       const detail = typeof error.stderr === 'string' && error.stderr.trim()
         ? error.stderr.trim()
         : error.message;
-      throw new Error(`Colima 命令执行失败：${detail}`);
+      throw new ColimaError('errorCommand', { detail });
     }
   }
 
@@ -66,14 +74,14 @@ function createColima({ executable = 'colima', environment = process.env, platfo
 
     async perform(action, profile) {
       if (!['start', 'stop'].includes(action)) {
-        throw new Error('不支持的实例操作。');
+        throw new ColimaError('errorInvalidAction');
       }
       if (typeof profile !== 'string' || !profile.trim() || profile.length > 255 || profile.includes('\0')) {
-        throw new Error('实例名称无效。');
+        throw new ColimaError('errorInvalidProfile');
       }
       await run([action, `--profile=${profile}`], 30 * 60_000);
     }
   };
 }
 
-module.exports = { commandEnvironment, createColima, parseInstances };
+module.exports = { ColimaError, commandEnvironment, createColima, parseInstances };

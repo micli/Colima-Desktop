@@ -1,15 +1,30 @@
 const desktopBridge = window.desktop;
+const { resolveLocale, translate } = window.i18n;
+const languageStorageKey = 'colima-desktop-language';
+let savedLocale;
+let preferenceError = null;
+
+try {
+  savedLocale = window.localStorage.getItem(languageStorageKey);
+} catch (error) {
+  preferenceError = { key: 'errorPreference', parameters: { detail: error.message } };
+}
+
 const state = {
+  locale: resolveLocale(savedLocale || navigator.language),
   instances: null,
   version: '',
-  loadError: '',
-  actionError: '',
-  notice: '',
+  loadError: null,
+  actionError: null,
+  preferenceError,
+  menuError: null,
+  notice: null,
   busy: false,
   request: 0
 };
 
 const elements = {
+  language: document.querySelector('#language'),
   rows: document.querySelector('#instance-rows'),
   total: document.querySelector('#total-count'),
   running: document.querySelector('#running-count'),
@@ -28,12 +43,41 @@ const elements = {
 
 if (desktopBridge) document.body.dataset.platform = desktopBridge.platform;
 
+class LocalizedError extends Error {
+  constructor(message) {
+    super(message.key);
+    this.localizedMessage = message;
+  }
+}
+
+function message(key, parameters = {}) {
+  return { key, parameters };
+}
+
+function t(key, parameters) {
+  return translate(state.locale, key, parameters);
+}
+
+function renderMessage(value) {
+  return t(value.key, value.parameters);
+}
+
+function errorMessage(error) {
+  if (error instanceof LocalizedError) return error.localizedMessage;
+  return message('errorUnexpected', { detail: error.message || String(error) });
+}
+
+function unwrap(result) {
+  if (result.error) throw new LocalizedError(result.error);
+  return result.value;
+}
+
 function bytes(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—';
   if (value === 0) return '0 B';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   const unit = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  return `${Number((value / 1024 ** unit).toFixed(1))} ${units[unit]}`;
+  return `${new Intl.NumberFormat(state.locale, { maximumFractionDigits: 1 }).format(value / 1024 ** unit)} ${units[unit]}`;
 }
 
 function cell(row, value, className) {
@@ -44,19 +88,30 @@ function cell(row, value, className) {
   return item;
 }
 
-function emptyRow(message) {
+function emptyRow(text) {
   const row = document.createElement('tr');
-  const item = cell(row, message, 'empty-state');
+  const item = cell(row, text, 'empty-state');
   item.colSpan = 8;
   elements.rows.append(row);
 }
 
 function render() {
+  document.documentElement.lang = state.locale;
+  elements.language.value = state.locale;
+  document.querySelectorAll('[data-i18n]').forEach((element) => {
+    element.textContent = t(element.dataset.i18n);
+  });
+  for (const attribute of ['aria-label', 'placeholder', 'title']) {
+    document.querySelectorAll(`[data-i18n-${attribute}]`).forEach((element) => {
+      element.setAttribute(attribute, t(element.getAttribute(`data-i18n-${attribute}`)));
+    });
+  }
+
   const instances = state.instances;
   const running = instances ? instances.filter((item) => item.status === 'Running').length : null;
   const defaultInstance = instances && instances.find((item) => item.name === 'default');
   const defaultCanStart = !defaultInstance || defaultInstance.status === 'Stopped';
-  const error = state.actionError || state.loadError;
+  const errors = [state.loadError, state.actionError, state.preferenceError, state.menuError].filter(Boolean);
 
   elements.total.textContent = instances ? String(instances.length) : '—';
   elements.running.textContent = running === null ? '—' : String(running);
@@ -64,26 +119,28 @@ function render() {
     ? String(instances.reduce((sum, item) => sum + item.cpus, 0))
     : '—';
   elements.startDefault.disabled = !instances || !defaultCanStart || state.busy;
-  elements.startDefault.querySelector('span').textContent = state.busy ? '操作进行中…' : '启动默认实例';
+  elements.startDefault.querySelector('span').textContent = t(state.busy ? 'operationInProgress' : 'startDefault');
   elements.notice.hidden = !state.notice;
-  elements.notice.textContent = state.notice;
-  elements.error.hidden = !error;
-  elements.errorText.textContent = error;
-  elements.footerStatus.textContent = state.loadError ? 'Colima 状态不可用' : instances ? `${running} 个实例运行中` : '正在连接 Colima';
+  elements.notice.textContent = state.notice ? renderMessage(state.notice) : '';
+  elements.error.hidden = errors.length === 0;
+  elements.errorText.textContent = errors.map(renderMessage).join(' ');
+  elements.footerStatus.textContent = state.loadError
+    ? t('statusUnavailable')
+    : instances ? t('runningCount', { count: running }) : t('connecting');
   elements.statusDot.className = `status-dot${state.loadError ? ' error' : running ? ' running' : ''}`;
-  elements.footerVersion.textContent = state.version || 'Colima Desktop · Preview';
+  elements.footerVersion.textContent = state.version || `Colima Desktop · ${t('preview')}`;
 
   elements.rows.replaceChildren();
   if (!instances) {
-    emptyRow(error ? '无法读取实例，请解决上方问题后刷新。' : '正在读取 Colima 状态…');
-    elements.count.textContent = error ? '实例列表不可用' : '正在读取实例';
+    emptyRow(t(state.loadError ? 'loadFailed' : 'loadingStatus'));
+    elements.count.textContent = t(state.loadError ? 'instancesUnavailable' : 'loadingInstances');
     return;
   }
 
   const query = elements.search.value.trim().toLocaleLowerCase();
   const filtered = instances.filter((item) => item.name.toLocaleLowerCase().includes(query));
   if (filtered.length === 0) {
-    emptyRow(query ? '没有找到匹配的实例。' : '还没有实例。启动默认实例以开始使用。');
+    emptyRow(t(query ? 'noMatches' : 'noInstances'));
   }
 
   for (const instance of filtered) {
@@ -94,8 +151,12 @@ function render() {
     statusLabel.className = 'status';
     const dot = document.createElement('span');
     dot.className = `status-dot${instance.status === 'Running' ? ' running' : ''}`;
+    const statusKeys = {
+      Running: 'running', Stopped: 'stopped', Starting: 'statusStarting',
+      Stopping: 'statusStopping', Broken: 'statusBroken', Unknown: 'unknown'
+    };
     statusLabel.append(dot, document.createTextNode(
-      instance.status === 'Running' ? '运行中' : instance.status === 'Stopped' ? '已停止' : instance.status || '未知'
+      Object.hasOwn(statusKeys, instance.status) ? t(statusKeys[instance.status]) : instance.status || t('unknown')
     ));
     status.append(statusLabel);
     cell(row, typeof instance.arch === 'string' && instance.arch || '—');
@@ -109,8 +170,8 @@ function render() {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'row-action';
-      button.textContent = action === 'start' ? '启动' : '停止';
-      button.setAttribute('aria-label', `${button.textContent} ${instance.name}`);
+      button.textContent = t(action);
+      button.setAttribute('aria-label', t('actionLabel', { action: t(action), name: instance.name }));
       button.disabled = state.busy;
       button.addEventListener('click', () => perform(action, instance.name));
       actions.append(button);
@@ -119,23 +180,23 @@ function render() {
     }
     elements.rows.append(row);
   }
-  elements.count.textContent = `显示 ${filtered.length} / ${instances.length} 个实例`;
+  elements.count.textContent = t('shownCount', { shown: filtered.length, total: instances.length });
 }
 
 async function refresh() {
   const request = ++state.request;
   try {
-    if (!desktopBridge) throw new Error('桌面应用连接不可用，请通过 Electron 启动。');
-    const snapshot = await desktopBridge.snapshot();
+    if (!desktopBridge) throw new LocalizedError(message('errorBridge'));
+    const snapshot = unwrap(await desktopBridge.snapshot());
     if (request !== state.request) return;
     state.instances = snapshot.instances;
     state.version = snapshot.version;
-    state.loadError = '';
+    state.loadError = null;
   } catch (error) {
     if (request !== state.request) return;
     state.instances = null;
     state.version = '';
-    state.loadError = error.message;
+    state.loadError = errorMessage(error);
   }
   render();
 }
@@ -143,40 +204,67 @@ async function refresh() {
 async function perform(action, profile) {
   if (state.busy) return;
   state.busy = true;
-  state.actionError = '';
-  state.notice = `正在${action === 'start' ? '启动' : '停止'} ${profile}，这可能需要几分钟。`;
+  state.actionError = null;
+  state.notice = message(action === 'start' ? 'starting' : 'stopping', { name: profile });
   render();
   try {
-    await desktopBridge.perform(action, profile);
-    state.notice = `${profile} 已${action === 'start' ? '启动' : '停止'}。`;
+    unwrap(await desktopBridge.perform(action, profile));
+    state.notice = message(action === 'start' ? 'started' : 'stoppedNotice', { name: profile });
   } catch (error) {
-    state.notice = '';
-    state.actionError = error.message;
+    state.notice = null;
+    state.actionError = errorMessage(error);
   }
   await refresh();
   state.busy = false;
   render();
 }
 
+async function updateMenu() {
+  if (!desktopBridge) return;
+  const locale = state.locale;
+  try {
+    await desktopBridge.setLocale(locale);
+    if (locale === state.locale) state.menuError = null;
+  } catch (error) {
+    if (locale === state.locale) state.menuError = message('errorMenu', { detail: error.message });
+  }
+  render();
+}
+
+elements.language.addEventListener('change', () => {
+  state.locale = resolveLocale(elements.language.value);
+  try {
+    window.localStorage.setItem(languageStorageKey, state.locale);
+    state.preferenceError = null;
+  } catch (error) {
+    state.preferenceError = message('errorPreference', { detail: error.message });
+  }
+  render();
+  updateMenu();
+});
 elements.search.addEventListener('input', render);
 elements.refresh.addEventListener('click', () => {
-  state.actionError = '';
-  state.notice = '';
+  state.actionError = null;
+  state.notice = null;
   refresh();
 });
 elements.startDefault.addEventListener('click', () => perform('start', 'default'));
 document.querySelectorAll('.guide-button').forEach((button) => {
   button.addEventListener('click', async () => {
     try {
-      if (!desktopBridge) throw new Error('桌面应用连接不可用，请通过 Electron 启动。');
+      if (!desktopBridge) throw new LocalizedError(message('errorBridge'));
       await desktopBridge.openInstallGuide();
     } catch (error) {
-      state.actionError = `无法打开安装指南：${error.message}`;
+      state.actionError = error instanceof LocalizedError
+        ? error.localizedMessage
+        : message('errorGuide', { detail: error.message });
       render();
     }
   });
 });
 
+render();
+updateMenu();
 refresh();
 setInterval(() => {
   if (!state.busy) refresh();

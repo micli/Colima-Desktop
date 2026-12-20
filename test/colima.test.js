@@ -3,9 +3,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { commandEnvironment, createColima, parseInstances } = require('../src/colima');
+const { ColimaError, commandEnvironment, createColima, parseInstances } = require('../src/colima');
 
 const executable = path.join(__dirname, 'fixtures', 'colima');
+const hasKey = (key) => (error) => error instanceof ColimaError && error.key === key;
+const environment = { ...process.env };
+delete environment.FAKE_COLIMA_ERROR;
+delete environment.FAKE_COLIMA_LIST;
+delete environment.FAKE_COLIMA_LOG;
 
 test('parses Colima JSON lines and an empty instance list', () => {
   assert.deepEqual(parseInstances(''), []);
@@ -13,8 +18,8 @@ test('parses Colima JSON lines and an empty instance list', () => {
     { name: 'default', status: 'Running', cpus: 2 },
     { name: 'dev', status: 'Stopped' }
   ]);
-  assert.throws(() => parseInstances('not json'), /不是有效的 JSON/);
-  assert.throws(() => parseInstances('{"status":"Running"}'), /缺少有效的实例名称/);
+  assert.throws(() => parseInstances('not json'), hasKey('errorInvalidJson'));
+  assert.throws(() => parseInstances('{"status":"Running"}'), hasKey('errorInvalidInstance'));
 });
 
 test('uses the macOS Homebrew paths without filtering by the configured profile', () => {
@@ -34,7 +39,7 @@ test('reads actual command output and passes profile names as one argument', asy
   const colima = createColima({
     executable,
     environment: {
-      ...process.env,
+      ...environment,
       COLIMA_PROFILE: 'other',
       FAKE_COLIMA_LOG: log,
       FAKE_COLIMA_LIST: '{"name":"default","status":"Running","cpus":2}\n'
@@ -54,13 +59,13 @@ test('reads actual command output and passes profile names as one argument', asy
 });
 
 test('reports invalid actions, invalid profiles, missing commands and command errors', async () => {
-  const colima = createColima({ executable });
-  await assert.rejects(colima.perform('delete', 'default'), /不支持/);
-  await assert.rejects(colima.perform('start', ''), /实例名称无效/);
-  await assert.rejects(colima.perform('start', 'invalid\0name'), /实例名称无效/);
-  await assert.rejects(createColima({ executable: '/nonexistent/colima' }).snapshot(), /未找到 Colima/);
+  const colima = createColima({ executable, environment });
+  await assert.rejects(colima.perform('delete', 'default'), hasKey('errorInvalidAction'));
+  await assert.rejects(colima.perform('start', ''), hasKey('errorInvalidProfile'));
+  await assert.rejects(colima.perform('start', 'invalid\0name'), hasKey('errorInvalidProfile'));
+  await assert.rejects(createColima({ executable: '/nonexistent/colima' }).snapshot(), hasKey('errorMissing'));
   await assert.rejects(createColima({
     executable,
-    environment: { ...process.env, FAKE_COLIMA_ERROR: 'lima is missing' }
-  }).snapshot(), /lima is missing/);
+    environment: { ...environment, FAKE_COLIMA_ERROR: 'lima is missing' }
+  }).snapshot(), (error) => hasKey('errorCommand')(error) && error.parameters.detail.includes('lima is missing'));
 });

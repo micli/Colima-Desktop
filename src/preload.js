@@ -12,5 +12,6 @@ contextBridge.exposeInMainWorld('desktop', {
   platform: process.platform,
   snapshot: () => invoke('colima:snapshot'),
   perform: (action, profile) => invoke('colima:perform', action, profile),
+  setLocale: (locale) => invoke('app:set-locale', locale),
   openInstallGuide: () => invoke('app:open-install-guide')
 });

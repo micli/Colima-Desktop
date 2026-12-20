@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+const fs = require('node:fs');
+
+const args = process.argv.slice(2);
+if (process.env.FAKE_COLIMA_LOG) {
+  fs.appendFileSync(process.env.FAKE_COLIMA_LOG, `${JSON.stringify({
+    args,
+    profileEnv: process.env.COLIMA_PROFILE || null
+  })}\n`);
+}
+if (process.env.FAKE_COLIMA_ERROR) {
+  process.stderr.write(process.env.FAKE_COLIMA_ERROR);
+  process.exit(1);
+}
+if (args[0] === 'list') process.stdout.write(process.env.FAKE_COLIMA_LIST || '');
+if (args[0] === 'version') process.stdout.write('colima version v0.10.3\ngit commit: test\n');

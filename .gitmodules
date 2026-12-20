@@ -1,0 +1,4 @@
+[submodule "vendor/colima"]
+	path = vendor/colima
+	url = https://github.com/abiosoft/colima.git
+	branch = main

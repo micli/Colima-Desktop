@@ -1,0 +1,22 @@
+{
+  "name": "colima-desktop",
+  "version": "0.1.0",
+  "description": "A desktop interface for Colima on macOS and Linux",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/micli/Colima-Desktop.git"
+  },
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "electron": "45.7.0"
+  }
+}

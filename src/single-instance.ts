@@ -1,3 +1,4 @@
+// Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

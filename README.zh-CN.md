@@ -1,0 +1,454 @@
+# Colima Desktop
+
+[English](README.md) | 简体中文
+
+> [!IMPORTANT]
+> 本项目代码使用 GitHub Copilot 编写。
+
+Colima Desktop 是面向 macOS 和 Linux 的开源桌面应用，为
+[Colima](https://github.com/abiosoft/colima) 提供图形界面。
+应用基于 electron-vite、Electron、React 和 TypeScript，可以管理本机 Colima 实例，
+并管理所选实例的 Docker 容器、本地镜像和数据卷。
+
+## 功能概览
+
+* 管理多个本地 Colima 实例及其资源设置
+* 查看和管理 Docker 容器、镜像与数据卷
+* 浏览 Docker Hub 仓库并拉取镜像
+* 查看构建记录、容器日志和资源用量
+* 在应用内打开本机终端和容器终端
+* 使用系统托盘、浅色与深色主题，以及五种界面语言
+
+## 文档
+
+* [使用指南](docs/usage.zh-CN.md)
+* [架构与设计](docs/design.zh-CN.md)
+
+## 快速开始
+
+需要 macOS 或 Linux，以及 Node.js 22.12 或更高版本。从源码运行：
+
+```bash
+git clone --recurse-submodules https://github.com/micli/Colima-Desktop.git
+cd Colima-Desktop
+npm ci
+npm start
+```
+
+通过侧边栏安装缺失的组件，然后启动默认实例或创建命名实例。
+首次启动可能需要下载虚拟机镜像。
+
+## 安装和运行要求
+
+<details>
+<summary>组件安装与平台要求</summary>
+
+需要 Node.js 22.12 或更高版本。
+侧边栏显示 Colima 和 Buildx 的安装状态和版本；任一组件缺失时提供安装按钮。
+两者均已安装时，可以在设置的更新页面安装最新版。
+安装功能支持 macOS 和 Linux 的 x86-64、ARM64。
+
+应用会检查 Lima 和 Docker CLI，并在默认实例需要 QEMU 时检查 QEMU。
+缺失的依赖通过 [Homebrew](https://brew.sh/) 安装。
+macOS 13 及以上版本使用原生虚拟化时不需要安装 QEMU；旧版 macOS、
+使用 QEMU 的实例或跨架构虚拟机仍需要 QEMU。
+如果缺少依赖且未安装 Homebrew，请先安装 Homebrew，或自行安装缺失的依赖后重试。
+Homebrew 安装可能需要网络、开发工具和相应权限；应用不会自动安装 Homebrew 或使用 sudo。
+
+应用从官方 GitHub 发布页下载并校验最新的稳定版 Colima，保存到应用用户数据目录的 `bin/colima`，
+不会覆盖系统安装或修改系统 `PATH`。可以在设置的更新页面更新该版本。
+
+如果 Docker CLI 已能使用非本应用管理的 Buildx，应用保留现有插件，不强制更新它。
+否则应用下载并校验最新版 Buildx，保存到应用用户数据目录，并在 Docker 配置目录的
+`cli-plugins/docker-buildx` 创建链接。默认配置目录为 `~/.docker`，也支持 `DOCKER_CONFIG`。
+可以在设置的更新页面更新本应用管理的 Buildx。
+应用不会覆盖已有的第三方插件；如果它无法运行，请自行修复后重试。
+应用使用 Docker CLI 验证插件，卸载应用数据可能导致应用创建的插件链接失效。
+这些手动下载的组件不会自动更新，需要在设置中手动更新。
+
+安装不会自动创建、启动或更改虚拟机。Linux 宿主机还需要可用的虚拟化环境；
+KVM 加速可能需要启用硬件虚拟化并授予当前用户 `/dev/kvm` 的访问权限。
+有关各平台的安装方式，请参阅 [Colima 安装文档](https://colima.run/docs/installation/)。
+
+</details>
+
+## 功能详解
+
+### 实例和生命周期
+
+<details>
+<summary>实例管理、操作进度与托盘行为</summary>
+
+应用首次启动时，如果 Colima 尚未创建实例，可以选择“启动默认实例”。
+也可以创建并启动命名实例。每个实例是独立的虚拟机，拥有自己的运行时、配置和容器数据。
+创建时使用 Colima 默认配置；如果先前保留了同名数据，Colima 可能重新使用这些数据。
+首次启动可能需要下载虚拟机镜像，并花费较长时间。停止实例不会删除其数据。
+
+删除前必须先停止实例，异常实例也可以删除；确认删除会永久删除该实例的虚拟机、配置及容器、镜像和数据卷。
+主机挂载目录中的文件不属于删除范围。删除前请备份重要数据。
+
+通过实例列表切换当前实例；应用重新启动时恢复选择 `default`。
+实例页面的“开始使用”区域提供多实例、资源配置、运行时和常见问题的 Colima 官方文档链接，
+点击后会在浏览器中打开。
+应用内切换不会更改主机的 Docker 上下文，但 Colima 启动实例时可能改变该上下文。
+容器、镜像、数据卷和实例设置使用当前实例；仅 Docker 运行时支持这些 Docker 管理功能。
+本应用目前不支持远程连接。构建记录和构建器由 Docker Buildx 的当前构建器决定，
+不一定属于当前 Colima 实例。
+
+创建、删除、启动或停止实例，安装 Colima，创建容器及运行本地镜像期间，窗口会显示等待状态并暂时禁用其他控件。
+窗口会显示 Colima 输出和镜像拉取阶段；Docker 提供数据时，还会显示当前镜像层的下载进度。
+无法确定整体进度时不会显示整体百分比。操作结束后，界面会刷新并恢复交互。
+
+菜单栏或系统托盘提供默认实例状态、启动和停止操作，以及打开窗口、设置和退出应用的入口。
+从应用菜单或系统托盘可以打开模态“关于”窗口，查看版权、直接运行依赖和隐私说明。
+状态约每 30 秒更新一次。关闭窗口后应用仍在后台运行；退出应用不会停止 Colima 实例。
+Linux 桌面环境需要支持系统托盘。
+
+</details>
+
+### 容器
+
+<details>
+<summary>容器管理、创建与资源用量</summary>
+
+所选实例使用 Docker 运行时时，应用通过该实例配置目录中的 `docker.sock` 显示容器。
+如果实例使用其他运行时，或 Docker Socket 不可用，容器管理不可用。
+容器页面支持搜索、仅显示运行中的容器、列选择、Compose 项目分组和资源用量图表。
+列选择菜单在点击外部、焦点移出或按下 Escape 时关闭。
+拖动容器表头的列边缘可以调整列宽，也可以聚焦列边缘后使用左右方向键。
+列宽在当前应用会话中保留。操作列使用带提示的图标，并在窄窗口中固定于表格右侧。
+容器较多时可以在表格内上下滚动，表头保持可见；更多操作菜单支持键盘操作和深色模式。
+
+镜像列显示名称和标签；如果容器只记录镜像 ID，会显示该镜像的一个可用标签，
+`+N` 和悬停提示表示还有其他标签。无法确定原始标签时不会猜测；没有可用名称或标签的镜像显示为“无标签”。
+选择容器的镜像名称可以查看镜像详情。
+点击容器名称可以查看镜像、网络和端口、挂载、环境变量及启动命令；这些配置不可在原容器中修改。
+环境变量的值默认隐藏，按需显示。CPU 权重和内存限制可通过 Docker 原地更新，保存后会询问是否重启；
+资源更新会立即生效，重启已停止的容器会将其启动。修改内存可能同时改变内存与交换空间的总限制。
+应用会核对实际资源设置，Docker 返回警告或未应用的设置时会显示提示。Compose 或 Kubernetes 可能覆盖手动更改。
+
+点击“创建容器”可以选择本地镜像，或搜索 Docker Hub 公开镜像后指定标签并拉取。
+搜索由 Docker Engine 执行，最多显示 25 条结果；搜索词会发送至 Docker Hub。
+选择公开镜像后，标签下拉框会将 `latest` 置顶，其余标签按 Docker Hub 的更新时间倒序排列。
+标签按页加载，可以继续加载较旧标签；如果镜像没有 `latest`，该选项不可用。
+公开镜像拉取不使用账户登录，可能受到网络连接和 Docker Hub 速率限制的影响。
+
+创建时可以设置容器名称、TCP/UDP 端口映射、环境变量、命名卷或主机路径挂载，
+以及覆盖镜像的默认命令；也可以选择只创建而不启动。命令按行分割参数，不经过 shell 解析。
+创建界面按镜像、网络与端口、挂载、环境变量和高级设置分为标签页。
+最后一页以只读代码块显示随设置变化的 Docker 命令，可以复制；命令使用当前实例的 Docker Socket。
+命令包含环境变量，请谨慎复制或分享。运行命令需要安装本机 Docker CLI。
+
+端口映射和环境变量通过各自的列表新增、编辑或删除，保存时会检查格式和重复项。
+端口映射默认绑定 `127.0.0.1`，主机端口留空时由 Docker 分配；
+绑定 `0.0.0.0` 会向所有网络接口开放端口。
+新增挂载默认使用主机路径，也可以选择命名卷。
+不存在的命名卷会由 Docker 创建，主机路径由 Colima 虚拟机解析，必须已映射到虚拟机中。
+
+仅运行信任的镜像；容器内的程序可以访问其网络、环境变量和挂载的数据。
+环境变量会保存在 Docker 的容器配置中，不适合存储敏感信息。
+
+如果容器已创建但启动失败，界面会显示容器 ID，用户可以在容器列表中检查或删除它。
+可以启动、停止、重启、暂停、恢复和删除单个容器，也可以对 Compose 项目中当前显示的适用容器执行操作。
+删除前需要确认，运行中的容器会被强制停止。
+
+命名空间筛选读取容器的 `io.kubernetes.pod.namespace` 标签，默认显示全部容器。
+没有该标签的 Docker 容器归入“无 Kubernetes 命名空间”。此筛选不列出其他运行时的
+containerd 命名空间，也不会查询 Docker Socket 以外的 Kubernetes 集群。
+CPU 和内存用量来自 Docker 统计数据，图表只显示应用运行期间采集的样本。
+暂停的容器不采集内存用量，存在暂停容器时总内存用量显示为不可用。
+
+</details>
+
+### 镜像和 Docker Hub
+
+<details>
+<summary>本地镜像与 Docker Hub 登录</summary>
+
+镜像页面显示当前实例的本地 Docker 镜像，可以搜索、筛选、选择显示列、查看详情，
+以及使用镜像的默认命令创建并启动容器。可以删除单个镜像标签，或批量删除当前筛选结果中的选定标签；
+删除前需要确认，Docker 可能拒绝删除仍被容器使用的镜像。没有标签的镜像按镜像 ID 删除。
+状态标记包含运行中和已停止的容器。镜像大小按不同镜像 ID 汇总，共享层可能被重复计算，
+不代表实际磁盘占用。
+
+点击右上角账户按钮，使用本机 Docker CLI 启动浏览器设备授权，在 Docker 登录页确认一次性验证码。
+此功能需要支持浏览器登录的 Docker CLI；应用会自动打开浏览器，并在授权完成后返回应用。
+应用使用隔离的临时 Docker CLI 配置和内存凭据助手，不修改用户现有的 Docker 登录配置；
+凭据仅保存在应用内存中，退出应用后需要重新登录。
+Docker 可能为浏览器登录自动创建访问令牌。应用内退出登录不会撤销该令牌，
+可以在 Docker 账户的个人访问令牌页面管理或删除。
+
+“我的 Hub”展示该 Docker ID 命名空间下的公开仓库及有权访问的私有仓库，支持搜索和分页浏览仓库、标签。
+选择标签可以将镜像拉取到当前实例的 Docker 运行时；该操作会使用登录凭据。
+组织命名空间和向 Hub 推送或删除镜像不在此页面的功能范围内。
+
+</details>
+
+### 数据卷
+
+<details>
+<summary>数据卷管理与克隆</summary>
+
+数据卷页面支持搜索、筛选、排序、列选择，以及删除单个或批量选中的数据卷。
+页面单独展示运行中和已停止容器的主机路径挂载，包括来源、容器、目标路径和读写方式。
+主机路径挂载不是 Docker 数据卷，只能在此页面查看，不提供克隆或删除操作。
+删除数据卷会永久删除其中的数据，Docker 不允许删除被容器引用的数据卷。
+状态标记包含运行中和已停止的容器；大小由 Docker 的磁盘用量统计提供，
+无法获取大小时显示为不可用。
+
+克隆数据卷会使用本地 `busybox:latest` 镜像创建临时容器，
+通过 Docker 归档接口将数据复制到新的本地卷，应用不会自动下载镜像或停止容器。
+克隆前必须停止使用源卷的运行中容器，并在复制期间保持停止；驱动选项和标签不会复制。
+Docker 必须提供源卷的创建时间，以便在复制时检测卷是否被替换。
+如果复制失败，新建的目标卷可能保留不完整数据，需检查后再使用或删除。
+归档复制不能替代数据库等应用的一致性备份。如需手动准备辅助镜像，可以运行：
+
+```bash
+docker --host "unix://$HOME/.colima/default/docker.sock" image pull busybox:latest
+```
+
+</details>
+
+## 终端
+
+<details>
+<summary>本机 Shell、容器 Shell 与日志</summary>
+
+点击窗口右下角的“终端”可打开底部面板。首次打开时会在主目录启动本机登录 Shell，
+不需要先启动 Colima，也不会切换本机 Docker 上下文。使用 `+` 新建本机会话，
+可在右侧切换或关闭单个会话。折叠面板不会结束会话；关闭会话或窗口会断开终端。
+面板提供输出搜索、复制选中文本和清除滚动记录。
+
+在“容器”页面，使用运行中容器的更多操作菜单，选择“在终端中打开 Shell”。
+这需要本机 Docker CLI，并通过当前实例的 Docker Socket 执行容器内的 `/bin/sh`。
+已打开的容器终端会保留原实例，并在标签中显示实例名称；切换实例不会转移现有终端。
+暂停或停止的容器不能打开 Shell；镜像没有 `/bin/sh` 时会显示失败，不会注入调试工具。
+
+选择单个容器的更多操作菜单中的“查看日志”，可以查看容器的标准输出和标准错误。
+日志窗口先显示最近 1000 条并跟随实时输出；可以继续加载更早的日志，再返回实时视图。
+已停止的容器也可以查看保留的日志。日志历史取决于 Docker 日志驱动和轮转配置，
+某些驱动不支持读取日志；容器重新启动或连接中断后需要重新连接。
+实时显示内容和单次历史读取受到内存限制；单条日志过大或同一时间戳的记录过多时会显示错误。
+加载历史时需要扫描当前保留的较早日志，日志量大时可能需要较长时间。
+日志窗口显示的是程序输出，不是可输入命令的交互式 Shell。
+
+</details>
+
+## 项目结构
+
+以下结构不包含依赖、构建产物和 Colima 子模块内部文件：
+
+<details>
+<summary>展开目录结构</summary>
+
+```text
+.
+├── .gitignore
+├── .gitmodules
+├── LICENSE
+├── README.md
+├── README.zh-CN.md
+├── docs
+│   ├── design.md
+│   ├── design.zh-CN.md
+│   ├── usage.md
+│   └── usage.zh-CN.md
+├── electron.vite.config.ts
+├── package.json
+├── package-lock.json
+├── tsconfig.json
+├── tsconfig.main.json
+├── tsconfig.test.json
+├── src
+│   ├── assets
+│   │   ├── icon-macos.icns
+│   │   ├── icon-macos.png
+│   │   ├── icon-windows.ico
+│   │   └── icon.png
+│   ├── containerCreation.ts
+│   ├── containerLogs.ts
+│   ├── errors.ts
+│   ├── hubTags.ts
+│   ├── i18n.ts
+│   ├── menu.ts
+│   ├── single-instance.ts
+│   ├── styles.css
+│   ├── types.ts
+│   ├── main
+│   │   ├── index.ts
+│   │   └── services
+│   │       ├── colimaInstaller.ts
+│   │       ├── colimaService.ts
+│   │       ├── containerLogService.ts
+│   │       ├── dockerService.ts
+│   │       ├── hubCredentialHelper.cjs
+│   │       ├── hubLoginService.ts
+│   │       ├── hubService.ts
+│   │       ├── settingsService.ts
+│   │       ├── terminalService.ts
+│   │       └── volumeService.ts
+│   ├── preload
+│   │   └── index.ts
+│   └── renderer
+│       ├── index.html
+│       └── src
+│           ├── AboutDialog.tsx
+│           ├── App.tsx
+│           ├── Containers.tsx
+│           ├── ContainerLogs.tsx
+│           ├── ContainerEntryEditor.tsx
+│           ├── ContainerProperties.tsx
+│           ├── CreateContainer.tsx
+│           ├── HubAccount.tsx
+│           ├── Images.tsx
+│           ├── MyHub.tsx
+│           ├── Settings.tsx
+│           ├── TerminalPanel.tsx
+│           ├── Volumes.tsx
+│           ├── assets.d.ts
+│           ├── containerUtils.ts
+│           ├── format.ts
+│           ├── global.d.ts
+│           ├── icons.tsx
+│           ├── imageUtils.ts
+│           ├── main.tsx
+│           ├── uiUtils.ts
+│           ├── useDesktop.ts
+│           └── volumeUtils.ts
+├── test
+│   ├── colima.test.ts
+│   ├── container.test.ts
+│   ├── containerCreation.test.ts
+│   ├── docker.test.ts
+│   ├── electron-launch.test.ts
+│   ├── electron.test.ts
+│   ├── hubLogin.test.ts
+│   ├── hubTags.test.ts
+│   ├── i18n.test.ts
+│   ├── image.test.ts
+│   ├── settings.test.ts
+│   ├── single-instance.test.ts
+│   ├── volume.test.ts
+│   └── fixtures
+│       ├── branded-launch-observer.cjs
+│       ├── colima
+│       ├── dock-icon-observer.cjs
+│       ├── docker-login.cjs
+│       ├── hub-tags-entry.cjs
+│       └── terminal-entry.cjs
+├── scripts
+│   ├── launch-electron.cjs
+│   └── package-app.cjs
+└── vendor
+    └── colima
+```
+
+</details>
+
+进程边界和服务职责见[架构与设计](docs/design.zh-CN.md)。
+
+Colima 命令、Docker API 和终端进程在主进程的服务中运行。
+预加载脚本通过类型化的 IPC 接口暴露所需操作；渲染进程启用上下文隔离和沙箱，不启用 Node.js 集成。
+界面使用 Tailwind CSS 和 Lucide 图标，并跟随系统的浅色或深色外观。
+macOS 应用壳和应用包使用 `src/assets/icon-macos.icns`，直接运行 Electron 时使用
+`src/assets/icon-macos.png`；修改 macOS 图标时需要同步更新这两个文件。
+Linux 窗口及其关于面板和界面品牌标识使用 `src/assets/icon.png`，
+Windows 应用程序图标使用 `src/assets/icon-windows.ico`。
+
+## 语言和单实例
+
+<details>
+<summary>外观、实例设置与单实例行为</summary>
+
+界面支持简体中文（`zh-CN`）、繁体中文（`zh-TW`）、美式英语（`en-US`）、
+法语（`fr-FR`）和西班牙语（`es-ES`）。
+首次启动时，应用根据系统语言选择界面语言；不支持的语言使用英语。
+通过窗口右上角的设置按钮，可以切换语言和浅色、深色或跟随系统的外观。
+选择会立即生效并保存在本机。已打包的 macOS 应用还可以设置登录时启动。
+
+设置页面提供所选 Colima 实例的 CPU、内存、磁盘、文件挂载、DNS、
+Docker daemon 配置和 Kubernetes 设置。需要先启动一次实例以生成配置文件。
+Docker 引擎和 Kubernetes 设置仅在所选运行时支持时显示。
+修改会写入所选实例的 Colima 配置，并保留其他配置；保存不会自动停止或启动实例。
+停止并重新启动该实例后，修改才会生效。磁盘只能扩容，不能缩小。
+
+Docker daemon 配置使用 JSON 对象；应用时会替换整个 Docker 配置，请保留需要的原有字段。
+界面中的日志轮转示例仅供参考，不会自动应用。日志默认设置只影响修改后新建且未单独指定日志配置的容器。
+应用只检查 JSON 格式，错误的配置项仍可能导致 Docker 无法启动。
+设置页面提供 [Docker daemon 配置文档](https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file)的入口，可查看全部可用选项。
+
+文件挂载使用 JSON 数组：`null` 表示不挂载，空数组表示可写挂载用户主目录。
+如果配置文件在编辑期间被其他程序修改，需要重新加载后再应用。
+
+构建器页面通过 Docker Buildx 查看和切换默认构建器。
+支持模型功能的 Colima 在 Apple Silicon 上使用 Docker 运行时和 krunkit 虚拟机时，
+可以选择 `colima model` 的运行器；不满足条件时不显示此设置。
+此设置不会安装运行器或开启主机 TCP 服务。
+
+代理设置需直接通过 Colima 配置管理。
+
+同一个系统用户只能运行一个 Colima Desktop 实例，即使使用不同的用户数据目录也是如此。
+再次启动时，已有窗口会被恢复并置于前台；如果 macOS 上没有打开的窗口，将重新打开窗口。
+
+</details>
+
+## Colima 上游
+
+`vendor/colima` 是跟踪 Colima `main` 分支的 Git 子模块。
+项目记录的是经验证的上游提交，不会在运行时自动更新，也不会自动构建或使用子模块中的二进制文件。
+本机安装的 Colima 版本可以与该提交不同。
+
+更新本地上游引用并审查变更：
+
+```bash
+git submodule update --init --remote vendor/colima
+git diff --submodule
+```
+
+## 开发和测试
+
+`npm start` 会先执行 TypeScript 类型检查并构建 Electron 主进程、预加载脚本和 React 界面。
+开发模式支持热更新。也可以分别运行以下命令：
+
+```bash
+npm run dev
+npm run typecheck
+npm run build
+```
+
+macOS 上，`npm start` 和 `npm run dev` 会使用带原生图标的专用 Electron 应用壳，
+避免启动和退出时显示默认图标。首次启动会在 `.cache/electron-runtime` 中创建缓存，
+不会修改原始 Electron 安装。关闭应用后可以删除该缓存；下次启动时会重新生成。
+
+### 本地打包
+
+在目标操作系统上运行：
+
+```bash
+npm run package
+```
+
+应用会生成在 `release/` 下新的构建目录中，不会覆盖之前的构建。
+macOS 应用使用临时本地签名，未经 Apple 公证，不适合直接分发。
+Linux 构建包含 PNG 图标和 `io.github.micli.colimadesktop.desktop`；
+将该桌面入口复制到 `~/.local/share/applications/` 即可注册。
+桌面入口使用打包时的绝对路径，移动应用后需要更新入口或重新打包。
+Windows 构建会嵌入 ICO 图标，但当前 Colima 安装和 Docker Socket 后端尚不支持 Windows。
+
+运行测试：
+
+```bash
+npm test
+```
+
+测试使用模拟命令和 Docker Socket，不会启动或修改真实的 Colima 实例。
+在有图形桌面的环境中，可以运行以下命令测试真实 Electron 窗口、终端会话、语言持久化和单实例行为。
+运行前请先关闭当前用户正在运行的 Colima Desktop。
+
+```bash
+COLIMA_DESKTOP_E2E=1 npm test
+```
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。Colima 子模块保留其自身的许可证和版权声明。

@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+const path = require('node:path');
+const fs = require('node:fs');
+const { app, net, shell } = require('electron');
+if (process.env.COLIMA_TEST_DISABLE_SINGLE_INSTANCE === '1') app.requestSingleInstanceLock = () => true;
+if (process.env.FAKE_HUB_BROWSER_LOG) {
+  shell.openExternal = async (url) => { fs.writeFileSync(process.env.FAKE_HUB_BROWSER_LOG, url); };
+}
+const originalFetch = net.fetch.bind(net);
+let busyboxRequests = 0;
+let nginxSecondPageRequests = 0;
+
+net.fetch = async (input, init) => {
+  const url = new URL(typeof input === 'string' ? input : input.url);
+  if (url.origin !== 'https://hub.docker.com') return originalFetch(input, init);
+  if (url.pathname === '/v2/auth/token') {
+    const body = JSON.parse(String(init?.body));
+    return body.identifier === 'alice' && body.secret === 'fixture-token'
+      ? Response.json({ access_token: 'fixture-access' })
+      : new Response(null, { status: 401 });
+  }
+  if (url.pathname.startsWith('/v2/namespaces/alice/repositories')) {
+    if (init?.headers?.Authorization !== 'Bearer fixture-access') return new Response(null, { status: 401 });
+    const page = Number(url.searchParams.get('page') || '1');
+    if (url.pathname.endsWith('/tags')) return Response.json({
+      count: 2, next: page === 1 ? 'https://hub.docker.com/unused' : null,
+      results: [{ name: page === 1 ? 'latest' : 'v1', last_updated: '2025-01-01T00:00:00Z' }]
+    });
+    if (url.searchParams.get('name') === 'missing') return Response.json({ count: 0, next: null, results: [] });
+    return Response.json({
+      count: 2, next: page === 1 ? 'https://hub.docker.com/unused' : null,
+      results: [{ namespace: 'alice', name: page === 1 ? 'private-app' : 'second-app', is_private: true, description: 'Private fixture' }]
+    });
+  }
+  if (!url.pathname.startsWith('/v2/namespaces/library/repositories/')) return new Response(null, { status: 404 });
+  const parts = url.pathname.split('/');
+  const repository = parts[5];
+  const latest = parts.at(-1) === 'latest';
+  const page = Number(url.searchParams.get('page') || '1');
+  if (repository === 'slow') await new Promise((resolve) => setTimeout(resolve, 300));
+  if (repository === 'alpine' && latest) return new Response(null, { status: 404 });
+  if (repository === 'busybox' && !latest && busyboxRequests++ === 0) return new Response(null, { status: 429 });
+  if (repository === 'nginx' && page === 2 && nginxSecondPageRequests++ === 0) return new Response(null, { status: 429 });
+  if (latest) return Response.json({ name: 'latest', last_updated: '2020-01-01T00:00:00Z' });
+  if (repository === 'nginx') {
+    return Response.json(page === 1 ? {
+      count: 5, next: 'https://hub.docker.com/unused', results: [
+        { name: '1.25', last_updated: '2025-01-01T00:00:00Z' },
+        { name: 'latest', last_updated: '2020-01-01T00:00:00Z' },
+        { name: '1.27', last_updated: '2026-01-01T00:00:00Z' }
+      ]
+    } : {
+      count: 5, next: null, results: [
+        { name: '1.24', last_updated: '2023-01-01T00:00:00Z' },
+        { name: '1.26', last_updated: '2025-06-01T00:00:00Z' }
+      ]
+    });
+  }
+  if (repository === 'alpine') return Response.json({
+    count: 2, next: null, results: [
+      { name: '3.18', last_updated: '2024-01-01T00:00:00Z' },
+      { name: '3.20', last_updated: '2026-01-01T00:00:00Z' }
+    ]
+  });
+  if (repository === 'busybox' || repository === 'slow') return Response.json({
+    count: 1, next: null, results: [{ name: 'latest', last_updated: '2025-01-01T00:00:00Z' }]
+  });
+  return new Response(null, { status: 404 });
+};
+
+require(process.env.COLIMA_TEST_MAIN_ENTRY || path.join(process.cwd(), 'out', 'main', 'index.js'));

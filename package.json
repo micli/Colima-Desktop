@@ -1,15 +1,16 @@
 {
   "name": "colima-desktop",
-  "version": "0.1.0",
+  "desktopName": "io.github.micli.colimadesktop.desktop",
+  "version": "1.0.0",
   "description": "A desktop interface for Colima on macOS and Linux",
-  "main": "dist/main.js",
+  "main": "out/main/index.js",
   "scripts": {
-    "build": "npm run typecheck && npm run build:main && npm run build:renderer",
+    "dev": "node scripts/launch-electron.cjs dev",
+    "build": "npm run typecheck && electron-vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "build:main": "tsc -p tsconfig.main.json",
-    "build:renderer": "esbuild src/renderer/main.tsx --bundle --platform=browser --format=iife --jsx=automatic --target=chrome140 --minify --outfile=dist/renderer.js && node -e \"require('node:fs').copyFileSync('src/index.html', 'dist/index.html')\"",
-    "start": "npm run build && electron .",
-    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist/tests/test/*.test.js"
+    "start": "npm run build && node scripts/launch-electron.cjs start",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist/tests/test/*.test.js",
+    "package": "npm run build && node scripts/package-app.cjs"
   },
   "repository": {
     "type": "git",
@@ -18,18 +19,31 @@
   "license": "MIT",
   "private": true,
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12.0"
   },
   "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/xterm": "6.0.0",
+    "dockerode": "5.0.1",
+    "lucide-react": "1.91.0",
+    "node-pty": "1.2.0-beta.19",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/dockerode": "4.0.2",
     "@types/node": "22.20.8",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "electron": "45.7.0",
-    "esbuild": "0.28.2",
-    "typescript": "7.1.2"
+    "electron-vite": "6.0.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.1.2",
+    "vite": "8.4.2"
   }
 }

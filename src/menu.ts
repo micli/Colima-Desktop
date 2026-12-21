@@ -1,8 +1,9 @@
+// Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import type { MenuItemConstructorOptions } from 'electron';
 import { translate } from './i18n';
 import type { TranslationKey } from './i18n';
 
-export function menuTemplate(locale: unknown, platform: NodeJS.Platform = process.platform): MenuItemConstructorOptions[] {
+export function menuTemplate(locale: unknown, actions: { about(): void }, platform: NodeJS.Platform = process.platform): MenuItemConstructorOptions[] {
   const item = (role: MenuItemConstructorOptions['role'], key: TranslationKey): MenuItemConstructorOptions => (
     { role, label: translate(locale, key) }
   );
@@ -14,7 +15,7 @@ export function menuTemplate(locale: unknown, platform: NodeJS.Platform = proces
     menus.push({
       label: 'Colima Desktop',
       submenu: [
-        item('about', 'menuAbout'), separator(),
+        { label: translate(locale, 'menuAbout'), click: actions.about }, separator(),
         item('services', 'menuServices'), separator(),
         item('hide', 'menuHide'), item('hideOthers', 'menuHideOthers'), item('unhide', 'menuUnhide'),
         separator(), item('quit', 'menuQuit')

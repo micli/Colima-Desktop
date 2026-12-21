@@ -1,15 +1,30 @@
 # Colima Desktop
 
-Colima Desktop 是面向 macOS 和 Linux 的开源桌面应用，为
-[Colima](https://github.com/abiosoft/colima) 提供图形界面。
-应用基于 Electron、React 和 TypeScript，可以查看实例、启动默认实例以及启动或停止已有实例。
+English | [简体中文](README.zh-CN.md)
 
-## 开始使用
+> [!IMPORTANT]
+> The code in this project was written using GitHub Copilot.
 
-需要 Node.js 22 或更高版本，以及已安装的 Colima 和其依赖项。
-Colima Desktop 调用本机 `PATH` 中的 `colima` 命令，不会自动安装或更新 Colima。
-macOS 上还会搜索 `/opt/homebrew/bin` 和 `/usr/local/bin`。
-有关各平台的安装方式，请参阅 [Colima 安装文档](https://github.com/abiosoft/colima/blob/main/docs/INSTALL.md)。
+Colima Desktop is an open-source desktop application for macOS and Linux that provides a graphical interface for [Colima](https://github.com/abiosoft/colima).
+Built with electron-vite, Electron, React, and TypeScript, it manages local Colima instances and the Docker containers, local images, and volumes of the selected instance.
+
+## Highlights
+
+* Manage multiple local Colima instances and their resource settings
+* Inspect and manage Docker containers, images, and volumes
+* Browse Docker Hub repositories and pull images
+* View build history, container logs, and resource usage
+* Open local and container terminals from the app
+* Use the system tray, light and dark themes, and five interface languages
+
+## Documentation
+
+* [User guide](docs/usage.md)
+* [Architecture and design](docs/design.md)
+
+## Quick start
+
+Requires macOS or Linux and Node.js 22.12 or later. Run from source:
 
 ```bash
 git clone --recurse-submodules https://github.com/micli/Colima-Desktop.git
@@ -18,54 +33,391 @@ npm ci
 npm start
 ```
 
-应用首次启动时，如果 Colima 尚未创建实例，可以选择“启动默认实例”。
-首次启动可能需要下载虚拟机镜像，并花费较长时间。停止实例不会删除其数据。
-容器、镜像和存储管理尚未实现。
+Use the sidebar to install missing components, then start the default instance or create a named instance.
+The first start may download a VM image.
 
-## 语言和单实例
+## Installation and requirements
 
-界面支持简体中文（`zh-CN`）、繁体中文（`zh-TW`）和美式英语（`en-US`）。
-首次启动时，应用根据系统语言选择界面语言；不支持的语言使用英语。
-可以在窗口右上角切换语言，选择会保存在本机。
+<details>
+<summary>Component installation and platform requirements</summary>
 
-同一个系统用户只能运行一个 Colima Desktop 实例，即使使用不同的用户数据目录也是如此。
-再次启动时，已有窗口会被恢复并置于前台；如果 macOS 上没有打开的窗口，将重新打开窗口。
+Node.js 22.12 or later is required. The sidebar displays the installation status and versions of Colima and Buildx, with an install button when either is missing. Once both are installed, you can install the latest versions from the Updates settings page.
+Installation supports x86-64 and ARM64 on macOS and Linux.
 
-## Colima 上游
+The app checks for Lima and the Docker CLI and checks for QEMU when the default instance requires it.
+Missing dependencies are installed through [Homebrew](https://brew.sh/).
+Native virtualization on macOS 13 or later does not require QEMU; older macOS versions, QEMU instances, and cross-architecture VMs still require it.
+If a dependency is missing and Homebrew is not installed, install Homebrew or install the missing dependencies yourself and retry.
+Homebrew installation can require network access, developer tools, and appropriate permissions. The app does not install Homebrew or use sudo.
 
-`vendor/colima` 是跟踪 Colima `main` 分支的 Git 子模块。
-项目记录的是经验证的上游提交，不会在运行时自动更新，也不会自动构建或使用子模块中的二进制文件。
-本机安装的 Colima 版本可以与该提交不同。
+The app downloads and verifies the latest stable Colima release from the official GitHub releases page and stores it in `bin/colima` under the application user-data directory. It does not overwrite the system installation or change the system `PATH`. Update the managed version from the Updates settings page.
 
-更新本地上游引用并审查变更：
+If the Docker CLI can already use a Buildx plugin not managed by the app, the app keeps it and does not force an update. Otherwise, it downloads and verifies the latest Buildx, stores it under the application user-data directory, and creates a link at `cli-plugins/docker-buildx` in the Docker configuration directory.
+The default configuration directory is `~/.docker`; `DOCKER_CONFIG` is also supported.
+You can update the app-managed Buildx from the Updates settings page.
+The app does not overwrite existing third-party plugins; repair an unusable plugin yourself before retrying.
+The app validates the plugin using the Docker CLI. Removing application data can leave the app-created plugin link broken.
+These manually downloaded components do not update automatically.
+
+Installation does not create, start, or change a VM. Linux hosts also need a working virtualization environment; KVM acceleration may require hardware virtualization and user access to `/dev/kvm`.
+For platform-specific installation requirements, see the [Colima installation documentation](https://colima.run/docs/installation/).
+
+</details>
+
+## Features in detail
+
+### Instances and lifecycle
+
+<details>
+<summary>Instance management, progress, and tray behavior</summary>
+
+If Colima has not created an instance, select Start Default Instance on first launch. You can also create and start named instances.
+Each instance is a separate VM with its own runtime, configuration, and container data.
+Creation uses Colima defaults; Colima may reuse previously retained data with the same name.
+The first start can take time while a VM image downloads. Stopping an instance does not delete its data.
+
+Stop an instance before deletion; broken instances can also be deleted. Confirmed deletion permanently removes its VM, configuration, containers, images, and volumes, but not files in host mount directories. Back up important data first.
+
+Select an instance from the list; the selection returns to `default` when the app restarts.
+The Instances page links to official Colima documentation on profiles, resources, runtimes, and common questions, which opens in your browser.
+Switching instances in the app does not change the host Docker context, but Colima may change it when starting an instance.
+Containers, images, volumes, and instance settings use the selected instance. Docker management requires the Docker runtime; remote connections are not supported.
+Build records and builders are determined by Docker Buildx's current builder and may not belong to the selected instance.
+
+While creating, deleting, starting, or stopping instances, installing Colima, creating containers, or running local images, the window displays a waiting state and temporarily disables other controls.
+Colima output and image pull stages are shown; when Docker supplies data, the current image layer's download progress is shown as well.
+No overall percentage is shown when overall progress cannot be determined. The interface refreshes and becomes interactive again when the operation finishes.
+
+The menu bar or system tray shows the default instance status and start/stop actions, as well as options to open the window, settings, and quit.
+The application menu and tray also open a modal About window with copyright, direct runtime dependencies, and privacy information.
+Status updates approximately every 30 seconds. Closing the window leaves the app running in the background; quitting does not stop Colima. Linux desktops need system tray support.
+
+</details>
+
+### Containers
+
+<details>
+<summary>Container management, creation, and resource usage</summary>
+
+For an instance using the Docker runtime, the app reads containers through `docker.sock` in that instance's configuration directory.
+Container management is unavailable for other runtimes or when the Socket is unavailable.
+The Containers page supports search, a running-only filter, column selection, Compose project grouping, and resource usage charts.
+The column menu closes on outside click, focus leaving it, or Escape.
+Resize columns by dragging header edges or focusing an edge and using the arrow keys. Widths last for the current app session.
+The actions column uses icons with tooltips and stays fixed on the right in narrow windows. The table scrolls with a fixed header, and the more-actions menu supports keyboard use and dark mode.
+
+The image column displays names and tags. If a container records only an image ID, one available tag is shown; `+N` and a tooltip indicate additional tags.
+The original tag is not guessed when unknown, and an image without an available name or tag is shown as untagged.
+Select the image name for image details. Select the container name to inspect its image, network and ports, mounts, environment variables, and startup command; these settings cannot be edited on the original container.
+Environment variable values are hidden by default. CPU weight and memory limits can be updated in place; after saving, the app asks whether to restart.
+Resource updates take effect immediately, and restarting a stopped container starts it. Changing memory may also change the combined memory and swap limit.
+The app checks the actual settings and displays Docker warnings or unapplied changes. Compose or Kubernetes may override manual changes.
+
+Select Create Container to choose a local image or search public Docker Hub images, select a tag, and pull it.
+Docker Engine performs the search, returns at most 25 results, and sends the query to Docker Hub.
+The tag list puts `latest` first and sorts other tags by Docker Hub update time, newest first. Tags load in pages; older tags can be loaded on demand, and `latest` is unavailable if absent.
+Public image pulls do not use account login and can be affected by connectivity and Docker Hub rate limits.
+
+Set a container name, TCP/UDP port mappings, environment variables, named volumes or host path mounts, and an optional override for the image command. You can create without starting.
+Command arguments are separated by line and are not shell-parsed.
+The creation screen has tabs for the image, network and ports, mounts, environment variables, and advanced settings.
+The final page shows a copyable, read-only Docker command that changes with the settings and targets the selected instance's Socket.
+The command contains environment variables: take care when copying or sharing it. Running it requires the local Docker CLI.
+
+Port mappings and environment variables are managed in lists and checked for format and duplicates.
+Ports bind to `127.0.0.1` by default; Docker assigns the host port when left blank. Binding to `0.0.0.0` exposes the port on all network interfaces.
+New mounts default to a host path, with named volumes also available. Docker creates missing named volumes; host paths are resolved by the Colima VM and must already be mapped into it.
+
+Run only trusted images: container programs can access their network, environment variables, and mounted data.
+Environment variables are stored in Docker's container configuration and are not suitable for secrets.
+
+If creation succeeds but startup fails, the interface displays the container ID so you can inspect or remove it.
+You can start, stop, restart, pause, resume, and delete individual containers or perform actions on applicable containers currently displayed in a Compose project.
+Deletion requires confirmation; running containers are forcibly stopped.
+
+The namespace filter reads the `io.kubernetes.pod.namespace` container label and shows all containers by default.
+Docker containers without this label appear under the no-Kubernetes-namespace category.
+The filter does not list containerd namespaces from other runtimes or query Kubernetes clusters outside the Docker Socket.
+CPU and memory use come from Docker statistics; charts contain only samples collected while the app runs.
+Memory usage is not collected for paused containers, and total memory use is unavailable while any container is paused.
+
+</details>
+
+### Images and Docker Hub
+
+<details>
+<summary>Local images and Docker Hub login</summary>
+
+The Images page shows local Docker images for the selected instance. Search, filter, choose columns, inspect details, and create and start a container using an image's default command.
+Delete individual image tags or selected tags from filtered results after confirmation. Docker may refuse to delete an image still used by a container. Untagged images are deleted by ID.
+Status indicators include running and stopped containers. Image size totals count distinct image IDs, so shared layers may be counted more than once and the result does not represent actual disk usage.
+
+Use the account button at the top right to start browser device authorization through the local Docker CLI and confirm the one-time code on Docker's login page.
+The CLI must support browser login. The app opens the browser and returns to the app after authorization.
+An isolated temporary Docker CLI configuration and an in-memory credential helper leave existing Docker login settings unchanged.
+Credentials stay in application memory and require a new login after quitting.
+Docker may automatically create an access token for browser login. Signing out in the app does not revoke it; manage or delete it on the Docker account's personal access token page.
+
+My Hub lists public repositories in that Docker ID's namespace and private repositories the account can access, with search and pagination for repositories and tags.
+Select a tag to pull it into the current instance's Docker runtime using the login credentials.
+Organization namespaces and pushing or deleting Hub images are outside this page's scope.
+
+</details>
+
+### Volumes
+
+<details>
+<summary>Volume management and cloning</summary>
+
+The Volumes page supports search, filters, sorting, column selection, and individual or bulk deletion.
+It separately lists host path mounts from running and stopped containers, including source, container, target path, and access mode.
+Host path mounts are not Docker volumes and can only be viewed here, not cloned or deleted.
+Deleting a volume permanently deletes its data; Docker does not allow deleting a volume referenced by a container.
+Status indicators include running and stopped containers. Sizes come from Docker disk-usage statistics and are unavailable when Docker cannot provide them.
+
+Cloning a volume uses a temporary container based on the local `busybox:latest` image and Docker's archive API to copy data into a new local volume.
+The app does not download the image or stop containers automatically.
+Stop running containers using the source volume before cloning and keep them stopped throughout the copy. Driver options and labels are not copied.
+Docker must provide the source volume creation time so the app can detect replacement during the copy.
+If copying fails, the new destination volume may contain incomplete data; inspect it before use or deletion.
+Archive copying is not a substitute for application-consistent backups of databases and similar applications. To prepare the helper image manually:
+
+```bash
+docker --host "unix://$HOME/.colima/default/docker.sock" image pull busybox:latest
+```
+
+</details>
+
+## Terminal
+
+<details>
+<summary>Local shells, container shells, and logs</summary>
+
+Select Terminal at the bottom right to open the bottom panel. The first opening starts a local login shell in the home directory without requiring Colima or changing the host Docker context.
+Use `+` to create local sessions, and switch or close individual sessions on the right.
+Collapsing the panel does not end sessions; closing a session or window disconnects the terminal.
+The panel supports output search, copying selected text, and clearing scrollback.
+
+On the Containers page, use a running container's more-actions menu and select Open Shell in Terminal.
+This requires the local Docker CLI and runs `/bin/sh` inside the container through the selected instance's Docker Socket.
+Open container terminals retain their original instance, shown in their tabs, when you switch instances.
+Paused or stopped containers cannot open a shell. If the image lacks `/bin/sh`, the operation fails without injecting debugging tools.
+
+Select View Logs from an individual container's more-actions menu to inspect standard output and standard error.
+The log window initially shows the latest 1,000 entries and follows live output; load older entries or return to the live view.
+Retained logs for stopped containers can also be viewed. History depends on Docker's logging driver and rotation configuration; some drivers do not support reading logs.
+Reconnect after a container restart or connection interruption.
+Live output and each history read are memory-limited; excessively large individual entries or too many records with the same timestamp produce an error.
+Loading history scans retained earlier logs and may take time for large logs.
+The log window displays program output and is not an interactive shell.
+
+</details>
+
+## Project structure
+
+The following structure excludes dependencies, build output, and files inside the Colima submodule:
+
+<details>
+<summary>Show directory tree</summary>
+
+```text
+.
+├── .gitignore
+├── .gitmodules
+├── LICENSE
+├── README.md
+├── README.zh-CN.md
+├── docs
+│   ├── design.md
+│   ├── design.zh-CN.md
+│   ├── usage.md
+│   └── usage.zh-CN.md
+├── electron.vite.config.ts
+├── package.json
+├── package-lock.json
+├── tsconfig.json
+├── tsconfig.main.json
+├── tsconfig.test.json
+├── src
+│   ├── assets
+│   │   ├── icon-macos.icns
+│   │   ├── icon-macos.png
+│   │   ├── icon-windows.ico
+│   │   └── icon.png
+│   ├── containerCreation.ts
+│   ├── containerLogs.ts
+│   ├── errors.ts
+│   ├── hubTags.ts
+│   ├── i18n.ts
+│   ├── menu.ts
+│   ├── single-instance.ts
+│   ├── styles.css
+│   ├── types.ts
+│   ├── main
+│   │   ├── index.ts
+│   │   └── services
+│   │       ├── colimaInstaller.ts
+│   │       ├── colimaService.ts
+│   │       ├── containerLogService.ts
+│   │       ├── dockerService.ts
+│   │       ├── hubCredentialHelper.cjs
+│   │       ├── hubLoginService.ts
+│   │       ├── hubService.ts
+│   │       ├── settingsService.ts
+│   │       ├── terminalService.ts
+│   │       └── volumeService.ts
+│   ├── preload
+│   │   └── index.ts
+│   └── renderer
+│       ├── index.html
+│       └── src
+│           ├── AboutDialog.tsx
+│           ├── App.tsx
+│           ├── Containers.tsx
+│           ├── ContainerLogs.tsx
+│           ├── ContainerEntryEditor.tsx
+│           ├── ContainerProperties.tsx
+│           ├── CreateContainer.tsx
+│           ├── HubAccount.tsx
+│           ├── Images.tsx
+│           ├── MyHub.tsx
+│           ├── Settings.tsx
+│           ├── TerminalPanel.tsx
+│           ├── Volumes.tsx
+│           ├── assets.d.ts
+│           ├── containerUtils.ts
+│           ├── format.ts
+│           ├── global.d.ts
+│           ├── icons.tsx
+│           ├── imageUtils.ts
+│           ├── main.tsx
+│           ├── uiUtils.ts
+│           ├── useDesktop.ts
+│           └── volumeUtils.ts
+├── test
+│   ├── colima.test.ts
+│   ├── container.test.ts
+│   ├── containerCreation.test.ts
+│   ├── docker.test.ts
+│   ├── electron-launch.test.ts
+│   ├── electron.test.ts
+│   ├── hubLogin.test.ts
+│   ├── hubTags.test.ts
+│   ├── i18n.test.ts
+│   ├── image.test.ts
+│   ├── settings.test.ts
+│   ├── single-instance.test.ts
+│   ├── volume.test.ts
+│   └── fixtures
+│       ├── branded-launch-observer.cjs
+│       ├── colima
+│       ├── dock-icon-observer.cjs
+│       ├── docker-login.cjs
+│       ├── hub-tags-entry.cjs
+│       └── terminal-entry.cjs
+├── scripts
+│   ├── launch-electron.cjs
+│   └── package-app.cjs
+└── vendor
+    └── colima
+```
+
+</details>
+
+See the [architecture guide](docs/design.md) for process boundaries and service responsibilities.
+
+Colima commands, the Docker API, and terminal processes run in main-process services.
+The preload script exposes a typed IPC interface; the renderer enables context isolation and sandboxing and disables Node.js integration.
+The interface uses Tailwind CSS and Lucide icons and follows the system's light or dark appearance.
+The macOS application shell and package use `src/assets/icon-macos.icns`; direct Electron runs use `src/assets/icon-macos.png`. Update both when changing the macOS icon.
+Linux windows, the About panel, and interface branding use `src/assets/icon.png`; the Windows application icon uses `src/assets/icon-windows.ico`.
+
+## Language and single instance
+
+<details>
+<summary>Appearance, instance settings, and single-instance behavior</summary>
+
+The interface supports Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`), US English (`en-US`), French (`fr-FR`), and Spanish (`es-ES`).
+On first launch, it selects a language from the system locale and falls back to English for unsupported languages.
+Use the settings button at the top right to change the language and light, dark, or system appearance. Changes take effect immediately and persist locally.
+Packaged macOS applications can also enable launch at login.
+
+Settings provide CPU, memory, disk, file mounts, DNS, Docker daemon configuration, and Kubernetes options for the selected instance.
+Start the instance once to generate its configuration file. Docker engine and Kubernetes settings appear only when supported by the selected runtime.
+Changes are written to the selected instance's Colima configuration while preserving other settings; saving does not stop or start the instance.
+Stop and restart it for changes to take effect. Disks can only be expanded.
+
+Docker daemon configuration is a JSON object and replaces the entire Docker configuration when applied; retain the fields you need.
+The log-rotation example is illustrative and is not applied automatically. Default logging changes affect only containers created afterward without their own logging configuration.
+The app validates JSON syntax only; invalid configuration options may still prevent Docker from starting.
+The settings page links to the [Docker daemon configuration documentation](https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file).
+
+File mounts use a JSON array: `null` means no mounts, while an empty array means a writable mount of the user home directory.
+If another program modifies the configuration during editing, reload it before applying changes.
+
+The Builders page uses Docker Buildx to view and switch the default builder.
+When a version of Colima supporting models uses the Docker runtime and a krunkit VM on Apple Silicon, you can select the `colima model` runner; the setting is hidden otherwise.
+This does not install a runner or enable a host TCP service. Proxy settings must be managed directly in the Colima configuration.
+
+Only one Colima Desktop instance can run per system user, even with different user-data directories.
+Starting it again restores and focuses the existing window; on macOS, if no window is open, it opens a new one.
+
+</details>
+
+## Colima upstream
+
+`vendor/colima` is a Git submodule tracking Colima's `main` branch.
+The project records a verified upstream commit; it does not automatically update, build, or use the submodule's binaries at runtime.
+The locally installed Colima version can differ from that commit.
+
+To update and review the local upstream reference:
 
 ```bash
 git submodule update --init --remote vendor/colima
 git diff --submodule
 ```
 
-## 开发和测试
+## Development and testing
 
-`npm start` 会先执行 TypeScript 类型检查并构建 Electron 主进程、预加载脚本和 React 界面。
-也可以分别运行以下命令：
+`npm start` runs TypeScript checks and builds the Electron main process, preload script, and React interface. Development mode supports hot reload:
 
 ```bash
+npm run dev
 npm run typecheck
 npm run build
 ```
+
+On macOS, `npm start` and `npm run dev` use a dedicated Electron app shell with a native icon to avoid displaying the default icon during startup and exit.
+The first launch creates a cache in `.cache/electron-runtime` without modifying the original Electron installation. You can delete the cache after closing the app; it will be recreated on the next launch.
+
+### Local packaging
+
+Run on the target operating system:
+
+```bash
+npm run package
+```
+
+The app is generated in a new build directory under `release/` without overwriting earlier builds.
+The macOS app uses an ad hoc local signature and is not notarized by Apple, so it is not suitable for direct distribution.
+The Linux build includes a PNG icon and `io.github.micli.colimadesktop.desktop`; copy the desktop entry to `~/.local/share/applications/` to register it.
+The entry contains an absolute path from packaging time; update it or repackage after moving the app.
+The Windows build embeds an ICO icon, but Colima installation and the Docker Socket backend do not currently support Windows.
+
+Run tests with:
 
 ```bash
 npm test
 ```
 
-测试使用模拟命令，不会启动或修改真实的 Colima 实例。
-在有图形桌面的环境中，可以运行以下命令测试真实 Electron 窗口、语言持久化和单实例行为：
-运行前请先关闭当前用户正在运行的 Colima Desktop。
+Tests use mock commands and Docker Sockets and do not start or modify real Colima instances.
+In an environment with a graphical desktop, run the following to test real Electron windows, terminal sessions, language persistence, and single-instance behavior.
+First close any Colima Desktop app running for the current user.
 
 ```bash
 COLIMA_DESKTOP_E2E=1 npm test
 ```
 
-## 许可证
+## License
 
-本项目采用 [MIT 许可证](LICENSE)。Colima 子模块保留其自身的许可证和版权声明。
+This project is licensed under the [MIT License](LICENSE). The Colima submodule retains its own license and copyright notices.

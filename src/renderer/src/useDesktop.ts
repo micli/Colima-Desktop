@@ -1,0 +1,584 @@
+// Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { errorDetail } from '../../errors';
+import { resolveLocale } from '../../i18n';
+import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
+import type { ColimaAction, ColimaGuide, ColimaInstallStage, ColimaOperation, ColimaResult, ColimaSnapshot, ComponentSnapshot, ContainerAction, ContainerCreateRequest, ContainerCreateResult, ContainerCreateStage, ContainerMetrics, ContainerPullProgress, ContainerSummary, DesktopBridge, DesktopTheme, LocalizedMessage } from '../../types';
+
+const languageStorageKey = 'colima-desktop-language';
+const themeStorageKey = 'colima-desktop-theme';
+
+function message(key: TranslationKey, parameters: TranslationParameters = {}): LocalizedMessage {
+  return { key, parameters };
+}
+
+function operationKey(action: ColimaAction, complete = false): TranslationKey {
+  if (action === 'create') return complete ? 'profileCreated' : 'profileCreating';
+  if (action === 'delete') return complete ? 'profileDeleted' : 'profileDeleting';
+  if (action === 'start') return complete ? 'started' : 'starting';
+  return complete ? 'stoppedNotice' : 'stopping';
+}
+
+class LocalizedError extends Error {
+  constructor(readonly localizedMessage: LocalizedMessage) {
+    super(localizedMessage.key);
+  }
+}
+
+function errorMessage(error: unknown): LocalizedMessage {
+  return error instanceof LocalizedError
+    ? error.localizedMessage
+    : message('errorUnexpected', { detail: errorDetail(error) });
+}
+
+function unwrap<T>(result: ColimaResult<T>): T {
+  if (result.error) throw new LocalizedError(result.error);
+  return result.value;
+}
+
+function initialLanguage(): { locale: Locale; error: LocalizedMessage | null } {
+  try {
+    const saved = window.localStorage.getItem(languageStorageKey);
+    return { locale: resolveLocale(saved || navigator.language), error: null };
+  } catch (error) {
+    return {
+      locale: resolveLocale(navigator.language),
+      error: message('errorPreference', { detail: errorDetail(error) })
+    };
+  }
+}
+
+function initialTheme(): { value: DesktopTheme; error: LocalizedMessage | null } {
+  try {
+    const saved = window.localStorage.getItem(themeStorageKey);
+    if (saved === null || saved === 'system' || saved === 'light' || saved === 'dark') {
+      return { value: saved ?? 'system', error: null };
+    }
+    throw new Error('Invalid saved theme');
+  } catch (error) {
+    return { value: 'system', error: message('errorThemePreference', { detail: errorDetail(error) }) };
+  }
+}
+
+export function useDesktop(bridge: DesktopBridge | undefined) {
+  const [language, setLanguage] = useState(initialLanguage);
+  const [theme, setTheme] = useState(initialTheme);
+  const [themeError, setThemeError] = useState<LocalizedMessage | null>(null);
+  const [snapshot, setSnapshot] = useState<ColimaSnapshot | null>(null);
+  const [components, setComponents] = useState<ComponentSnapshot | null>(null);
+  const [componentsError, setComponentsError] = useState<LocalizedMessage | null>(null);
+  const [loadError, setLoadError] = useState<LocalizedMessage | null>(null);
+  const [containers, setContainers] = useState<ContainerSummary[] | null>(null);
+  const [containerError, setContainerError] = useState<LocalizedMessage | null>(null);
+  const [metrics, setMetrics] = useState<ContainerMetrics | null>(null);
+  const [metricsError, setMetricsError] = useState<LocalizedMessage | null>(null);
+  const [actionError, setActionError] = useState<LocalizedMessage | null>(null);
+  const [guideError, setGuideError] = useState<LocalizedMessage | null>(null);
+  const [installError, setInstallError] = useState<LocalizedMessage | null>(null);
+  const [installNotice, setInstallNotice] = useState<LocalizedMessage | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const [menuError, setMenuError] = useState<LocalizedMessage | null>(null);
+  const [notice, setNotice] = useState<LocalizedMessage | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<{ message: LocalizedMessage; detail?: string; pull?: ContainerPullProgress } | null>(null);
+  const [colimaOperation, setColimaOperation] = useState<ColimaOperation | null>(null);
+  const [colimaRefreshing, setColimaRefreshing] = useState(false);
+  const [operationError, setOperationError] = useState<LocalizedMessage | null>(null);
+  const [search, setSearch] = useState('');
+  const [activeProfile, setActiveProfile] = useState('default');
+  const [socketPath, setSocketPath] = useState<string | null>(null);
+  const activeProfileRef = useRef('default');
+  const socketPathRef = useRef<string | null>(null);
+  const profileInitialization = useRef<Promise<{ profile: string; socketPath: string }> | null>(null);
+  const busyRef = useRef(false);
+  const externalBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const requestRef = useRef(0);
+  const componentsRequestRef = useRef(0);
+  const refreshingRef = useRef(0);
+
+  const refreshComponents = useCallback(async () => {
+    const request = ++componentsRequestRef.current;
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      const current = unwrap(await bridge.components());
+      if (!mountedRef.current || request !== componentsRequestRef.current) return;
+      setComponents(current);
+      setComponentsError(null);
+      if (current.colima.status !== 'installed' || current.buildx.status !== 'installed') setInstallNotice(null);
+    } catch (error) {
+      if (!mountedRef.current || request !== componentsRequestRef.current) return;
+      setComponents(null);
+      setComponentsError(errorMessage(error));
+      setInstallNotice(null);
+    }
+  }, [bridge]);
+
+  const refresh = useCallback(async (waitForComponents = false) => {
+    const request = ++requestRef.current;
+    refreshingRef.current++;
+    const componentRefresh = refreshComponents();
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      if (!socketPathRef.current) {
+        const initializing = profileInitialization.current ??
+          (profileInitialization.current = bridge.selectProfile(activeProfileRef.current).then(unwrap));
+        try {
+          const target = await initializing;
+          if (!mountedRef.current || request !== requestRef.current) return;
+          activeProfileRef.current = target.profile;
+          socketPathRef.current = target.socketPath;
+          setActiveProfile(target.profile);
+          setSocketPath(target.socketPath);
+        } finally {
+          if (profileInitialization.current === initializing) profileInitialization.current = null;
+        }
+      }
+      const current = unwrap(await bridge.snapshot());
+      if (!mountedRef.current || request !== requestRef.current) return;
+      setSnapshot(current);
+      setLoadError(null);
+      const selected = current.instances.find((instance) => instance.name === activeProfileRef.current);
+      if (selected?.status !== 'Running' || typeof selected.runtime === 'string' && selected.runtime !== 'docker') {
+        setContainers(null);
+        setMetrics(null);
+        setContainerError(null);
+        setMetricsError(null);
+        return;
+      }
+      setContainers(null);
+      setContainerError(null);
+      setMetrics(null);
+      setMetricsError(null);
+      try {
+        const currentContainers = unwrap(await bridge.listContainers());
+        if (!mountedRef.current || request !== requestRef.current) return;
+        setContainers(currentContainers);
+      } catch (error) {
+        if (!mountedRef.current || request !== requestRef.current) return;
+        setContainers(null);
+        setMetrics(null);
+        setContainerError(errorMessage(error));
+        return;
+      }
+      try {
+        const currentMetrics = unwrap(await bridge.containerMetrics());
+        if (!mountedRef.current || request !== requestRef.current) return;
+        setMetrics(currentMetrics);
+      } catch (error) {
+        if (!mountedRef.current || request !== requestRef.current) return;
+        setMetrics(null);
+        setMetricsError(errorMessage(error));
+      }
+    } catch (error) {
+      if (!mountedRef.current || request !== requestRef.current) return;
+      setSnapshot(null);
+      setLoadError(errorMessage(error));
+      setContainers(null);
+      setContainerError(null);
+      setMetrics(null);
+      setMetricsError(null);
+    } finally {
+      if (waitForComponents) await componentRefresh;
+      refreshingRef.current--;
+    }
+  }, [bridge, refreshComponents]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void refresh();
+    const timer = window.setInterval(() => {
+      if (!busyRef.current && !externalBusyRef.current && refreshingRef.current === 0) void refresh();
+    }, 30_000);
+    return () => {
+      mountedRef.current = false;
+      requestRef.current++;
+      componentsRequestRef.current++;
+      window.clearInterval(timer);
+    };
+  }, [bridge, refresh]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    let received = false;
+    let revision = 0;
+    const unsubscribe = bridge.onColimaOperation((current) => {
+      received = true;
+      if (!active) return;
+      const sequence = ++revision;
+      setColimaOperation(current);
+      externalBusyRef.current = true;
+      if (current) {
+        setColimaRefreshing(false);
+      } else {
+        setColimaRefreshing(true);
+        void refresh().finally(() => {
+          if (active && sequence === revision) {
+            externalBusyRef.current = false;
+            setColimaRefreshing(false);
+          }
+        });
+      }
+    });
+    void bridge.colimaOperation().then((current) => {
+      if (active && !received) {
+        externalBusyRef.current = !!current;
+        setColimaOperation(current);
+      }
+    }).catch((error: unknown) => {
+      if (active) setOperationError(errorMessage(error));
+    });
+    return () => { active = false; unsubscribe(); };
+  }, [bridge, refresh]);
+
+  useLayoutEffect(() => {
+    document.documentElement.lang = language.locale;
+  }, [language.locale]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    void bridge.setLocale(language.locale).then(() => {
+      if (active) setMenuError(null);
+    }).catch((error: unknown) => {
+      if (active) setMenuError(message('errorMenu', { detail: errorDetail(error) }));
+    });
+    return () => { active = false; };
+  }, [bridge, language.locale]);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    void bridge.setTheme(theme.value).then(() => {
+      if (active) setThemeError(null);
+    }).catch((error: unknown) => {
+      if (active) setThemeError(message('errorThemePreference', { detail: errorDetail(error) }));
+    });
+    return () => { active = false; };
+  }, [bridge, theme.value]);
+
+  function changeLanguage(value: string) {
+    const locale = resolveLocale(value);
+    try {
+      window.localStorage.setItem(languageStorageKey, locale);
+      setLanguage({ locale, error: null });
+    } catch (error) {
+      setLanguage({ locale, error: message('errorPreference', { detail: errorDetail(error) }) });
+    }
+  }
+
+  function changeTheme(value: DesktopTheme) {
+    try {
+      window.localStorage.setItem(themeStorageKey, value);
+      setTheme({ value, error: null });
+    } catch (error) {
+      setTheme({ value, error: message('errorThemePreference', { detail: errorDetail(error) }) });
+    }
+  }
+
+  async function setProfile(profile: string) {
+    if (!bridge) throw new LocalizedError(message('errorBridge'));
+    const target = unwrap(await bridge.selectProfile(profile));
+    activeProfileRef.current = target.profile;
+    socketPathRef.current = target.socketPath;
+    if (mountedRef.current) {
+      setActiveProfile(target.profile);
+      setSocketPath(target.socketPath);
+      setContainers(null);
+      setMetrics(null);
+      setContainerError(null);
+      setMetricsError(null);
+    }
+  }
+
+  async function selectProfile(profile: string) {
+    if (profile === activeProfileRef.current || busyRef.current || externalBusyRef.current) return;
+    requestRef.current++;
+    busyRef.current = true;
+    setBusy(true);
+    setOperation({ message: message('profileSwitching', { name: profile }) });
+    setActionError(null);
+    setNotice(null);
+    try {
+      await setProfile(profile);
+    } catch (error) {
+      if (mountedRef.current) setActionError(errorMessage(error));
+    } finally {
+      await refresh();
+      busyRef.current = false;
+      if (mountedRef.current) { setBusy(false); setOperation(null); }
+    }
+  }
+
+  async function perform(action: ColimaAction, profile: string) {
+    if (busyRef.current || externalBusyRef.current) return;
+    requestRef.current++;
+    busyRef.current = true;
+    setBusy(true);
+    setOperation({ message: message(operationKey(action), { name: profile }) });
+    setActionError(null);
+    setNotice(message(operationKey(action), { name: profile }));
+    let completed = false;
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      unwrap(await bridge.perform(action, profile));
+      completed = true;
+      if (action === 'create') await setProfile(profile);
+      if (action === 'delete' && profile === activeProfileRef.current) await setProfile('default');
+      if (mountedRef.current) setNotice(message(operationKey(action, true), { name: profile }));
+    } catch (error) {
+      if (mountedRef.current) {
+        setNotice(completed && (action === 'create' || action === 'delete')
+          ? message(action === 'create' ? 'profileCreatedSelectFailed' : 'profileDeletedSelectFailed', { name: profile })
+          : null);
+        setActionError(errorMessage(error));
+      }
+    } finally {
+      if (mountedRef.current) setOperation({ message: message('refreshingOperation') });
+      await refresh();
+      busyRef.current = false;
+      if (mountedRef.current) { setBusy(false); setOperation(null); }
+    }
+  }
+
+  async function installColima() {
+    if (busyRef.current || externalBusyRef.current) return;
+    requestRef.current++;
+    componentsRequestRef.current++;
+    busyRef.current = true;
+    setBusy(true);
+    setOperation({ message: message('installingColima') });
+    setInstalling(true);
+    setInstallError(null);
+    setInstallNotice(message('installingColima'));
+    let installed = false;
+    let unsubscribe: (() => void) | undefined;
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      const stageKeys: Record<ColimaInstallStage, TranslationKey> = {
+        checking: 'installChecking',
+        dependencies: 'installDependencies',
+        colima: 'installDownloadingColima',
+        buildx: 'installDownloadingBuildx',
+        verifying: 'installVerifying'
+      };
+      unsubscribe = bridge.onColimaInstallProgress(({ stage, detail }) => {
+        if (mountedRef.current) setOperation({ message: message(stageKeys[stage]), detail });
+      });
+      const result = unwrap(await bridge.installColima());
+      installed = true;
+      if (mountedRef.current) {
+        setInstallNotice(message(result.buildxExisting ? 'colimaInstalledExistingBuildx' : 'colimaInstalled', {
+          version: result.version, buildx: result.buildxVersion
+        }));
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setInstallNotice(null);
+        setInstallError(errorMessage(error));
+      }
+    } finally {
+      unsubscribe?.();
+      if (mountedRef.current) setInstalling(false);
+      if (installed) {
+        if (mountedRef.current) setOperation({ message: message('refreshingOperation') });
+        await refresh(true);
+      } else {
+        await refreshComponents();
+      }
+      busyRef.current = false;
+      if (mountedRef.current) { setBusy(false); setOperation(null); }
+    }
+  }
+
+  async function performContainers(action: ContainerAction, targets: ContainerSummary[]) {
+    if (busyRef.current || externalBusyRef.current || targets.length === 0) return;
+    requestRef.current++;
+    busyRef.current = true;
+    setBusy(true);
+    setOperation({ message: message('operationInProgress') });
+    setActionError(null);
+    setNotice(null);
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      for (const target of targets) {
+        const result = await bridge.performContainer(action, target.id);
+        if (result.error) {
+          throw new LocalizedError({
+            ...result.error,
+            parameters: { ...result.error.parameters, name: target.name }
+          });
+        }
+      }
+      if (mountedRef.current) setNotice(message('containerActionComplete', { count: targets.length }));
+    } catch (error) {
+      if (mountedRef.current) setActionError(errorMessage(error));
+    } finally {
+      if (mountedRef.current) setOperation({ message: message('refreshingOperation') });
+      await refresh();
+      busyRef.current = false;
+      if (mountedRef.current) { setBusy(false); setOperation(null); }
+    }
+  }
+
+  async function loadContainerImage(id: string) {
+    setActionError(null);
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      return unwrap(await bridge.containerImage(id));
+    } catch (error) {
+      if (mountedRef.current) setActionError(errorMessage(error));
+      return null;
+    }
+  }
+
+  async function createContainer(options: ContainerCreateRequest, onProgress: (stage: ContainerCreateStage) => void): Promise<ColimaResult<ContainerCreateResult>> {
+    if (busyRef.current || externalBusyRef.current) return { error: message('errorBusy') };
+    requestRef.current++;
+    busyRef.current = true;
+    setBusy(true);
+    setOperation({ message: message(options.image.source === 'hub' ? 'pullingImage' : 'creatingContainer') });
+    setNotice(null);
+    setActionError(null);
+    let unsubscribe: (() => void) | undefined;
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      unsubscribe = bridge.onContainerCreateProgress((stage, pull) => {
+        onProgress(stage);
+        if (mountedRef.current) setOperation({
+          message: message(stage === 'pulling' ? 'pullingImage' : stage === 'starting' ? 'startingContainer' : 'creatingContainer'),
+          ...(stage === 'pulling' && pull ? { pull } : {})
+        });
+      });
+      return await bridge.createContainer(options);
+    } catch (error) {
+      return { error: errorMessage(error) };
+    } finally {
+      unsubscribe?.();
+      if (mountedRef.current) setOperation({ message: message('refreshingOperation') });
+      await refresh();
+      busyRef.current = false;
+      if (mountedRef.current) { setBusy(false); setOperation(null); }
+    }
+  }
+
+  async function runImage(id: string, name: string): Promise<ColimaResult<void>> {
+    if (busyRef.current || externalBusyRef.current) return { error: message('errorBusy') };
+    requestRef.current++;
+    busyRef.current = true;
+    setBusy(true);
+    setOperation({ message: message('runningImage') });
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      return await bridge.runImage(id, name);
+    } catch (error) {
+      return { error: errorMessage(error) };
+    } finally {
+      if (mountedRef.current) setOperation({ message: message('refreshingOperation') });
+      await refresh();
+      busyRef.current = false;
+      if (mountedRef.current) { setBusy(false); setOperation(null); }
+    }
+  }
+
+  async function pullHubImage(repository: string, tag: string): Promise<ColimaResult<void>> {
+    if (busyRef.current || externalBusyRef.current) return { error: message('errorBusy') };
+    requestRef.current++;
+    busyRef.current = true;
+    setBusy(true);
+    setOperation({ message: message('pullingImage') });
+    let unsubscribe: (() => void) | undefined;
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      unsubscribe = bridge.onHubPullProgress((pull) => {
+        if (mountedRef.current) setOperation({ message: message('pullingImage'), pull });
+      });
+      return await bridge.pullMyHubImage(repository, tag);
+    } catch (error) {
+      return { error: errorMessage(error) };
+    } finally {
+      unsubscribe?.();
+      if (mountedRef.current) setOperation({ message: message('refreshingOperation') });
+      await refresh();
+      busyRef.current = false;
+      if (mountedRef.current) { setBusy(false); setOperation(null); }
+    }
+  }
+
+  function refreshFromUser() {
+    setActionError(null);
+    setNotice(null);
+    void refresh();
+  }
+
+  async function openInstallGuide() {
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      await bridge.openInstallGuide();
+    } catch (error) {
+      if (mountedRef.current) {
+        setActionError(error instanceof LocalizedError
+          ? error.localizedMessage
+          : message('errorGuide', { detail: errorDetail(error) }));
+      }
+    }
+  }
+
+  async function openColimaGuide(guide: ColimaGuide) {
+    setGuideError(null);
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      await bridge.openColimaGuide(guide);
+    } catch (error) {
+      if (mountedRef.current) {
+        setGuideError(error instanceof LocalizedError
+          ? error.localizedMessage
+          : message('errorOpenColimaGuide', { detail: errorDetail(error) }));
+      }
+    }
+  }
+
+  return {
+    locale: language.locale,
+    theme: theme.value,
+    snapshot,
+    activeProfile,
+    socketPath,
+    components,
+    componentsError,
+    containers,
+    containerError,
+    metrics,
+    metricsError,
+    loadError,
+    guideError,
+    preferenceErrors: [language.error, menuError, theme.error, themeError].filter((error) => error !== null),
+    errors: [loadError, containerError, metricsError, actionError, operationError, language.error, menuError, theme.error, themeError].filter((error) => error !== null),
+    notice,
+    installNotice,
+    installError,
+    installing,
+    busy: busy || !!colimaOperation || colimaRefreshing,
+    operation: colimaOperation ? {
+      message: message(operationKey(colimaOperation.action), { name: colimaOperation.profile }),
+      detail: colimaOperation.detail
+    } : operation ?? (colimaRefreshing ? { message: message('refreshingOperation') } : null),
+    search,
+    changeLanguage,
+    changeTheme,
+    setSearch,
+    perform,
+    selectProfile,
+    installColima,
+    refreshComponents,
+    performContainers,
+    loadContainerImage,
+    createContainer,
+    runImage,
+    pullHubImage,
+    refresh: refreshFromUser,
+    openInstallGuide,
+    openColimaGuide
+  };
+}

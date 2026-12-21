@@ -1,0 +1,207 @@
+// Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import { isIP } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { isMap, parseDocument } from 'yaml';
+import type { ColimaSettings, ColimaSettingsChanges } from '../../types';
+
+function missing(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await fs.stat(file);
+    return true;
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+}
+
+export async function configDirectory(home: string, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<string> {
+  if (environment.COLIMA_HOME && await exists(environment.COLIMA_HOME)) return environment.COLIMA_HOME;
+  const legacy = path.join(home, '.colima');
+  if (await exists(legacy)) return legacy;
+  const xdg = environment.XDG_CONFIG_HOME || path.join(home, '.config');
+  const xdgColima = path.join(xdg, 'colima');
+  if (environment.XDG_CONFIG_HOME || await exists(xdgColima) || platform !== 'darwin') return xdgColima;
+  return legacy;
+}
+
+function record(value: unknown, name: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid ${name} configuration`);
+  return value as Record<string, unknown>;
+}
+
+function jsonObject(value: string, name: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(value);
+  return record(parsed, name);
+}
+
+function parseMounts(value: string): unknown[] | null {
+  const parsed: unknown = JSON.parse(value);
+  if (parsed === null) return null;
+  if (!Array.isArray(parsed)) throw new Error('Mounts must be a JSON array or null');
+  for (const item of parsed) {
+    const mount = record(item, 'mount');
+    if (typeof mount.location !== 'string' || !mount.location ||
+        !(path.isAbsolute(mount.location) || mount.location === '~' || mount.location.startsWith('~/')) ||
+        /\s|\0/.test(mount.location) ||
+        (mount.mountPoint !== undefined && (typeof mount.mountPoint !== 'string' ||
+          !path.isAbsolute(mount.mountPoint) || /\s|\0/.test(mount.mountPoint))) ||
+        typeof mount.writable !== 'boolean') {
+      throw new Error('Each mount needs a valid path and a writable boolean');
+    }
+  }
+  return parsed;
+}
+
+function parseConfig(text: string, revision: number, platform: NodeJS.Platform, architecture: string): ColimaSettings {
+  const document = parseDocument(text, { uniqueKeys: true });
+  if (document.errors.length) throw document.errors[0];
+  if (!isMap(document.contents)) throw new Error('Colima configuration must be a YAML mapping');
+  const data = record(document.toJS({ maxAliasCount: 100 }), 'Colima');
+  if (typeof data.runtime !== 'string' || !data.runtime) throw new Error('Colima configuration has no runtime');
+  if (!Number.isInteger(data.cpu) || typeof data.cpu !== 'number' || data.cpu < 1 ||
+      typeof data.memory !== 'number' || !Number.isFinite(data.memory) || data.memory <= 0 ||
+      !Number.isInteger(data.disk) || typeof data.disk !== 'number' || data.disk < 1) {
+    throw new Error('Invalid CPU, memory, or disk configuration');
+  }
+  const kubernetes = data.kubernetes == null ? {} : record(data.kubernetes, 'Kubernetes');
+  const network = data.network == null ? {} : record(data.network, 'network');
+  const docker = data.docker == null ? {} : record(data.docker, 'Docker');
+  if (kubernetes.enabled !== undefined && typeof kubernetes.enabled !== 'boolean') throw new Error('Invalid Kubernetes setting');
+  if (network.dns != null && (!Array.isArray(network.dns) ||
+      !network.dns.every((entry: unknown) => typeof entry === 'string' && isIP(entry)))) throw new Error('Invalid DNS configuration');
+  if (data.mounts != null && !Array.isArray(data.mounts)) throw new Error('Invalid mounts configuration');
+  return {
+    revision,
+    runtime: data.runtime,
+    modelRunner: platform === 'darwin' && architecture === 'arm64' && data.runtime === 'docker' &&
+      data.vmType === 'krunkit' && (data.modelRunner === 'docker' || data.modelRunner === 'ramalama')
+      ? data.modelRunner : null,
+    cpu: data.cpu,
+    memory: data.memory,
+    disk: data.disk,
+    kubernetes: kubernetes.enabled === true,
+    docker: JSON.stringify(docker, null, 2),
+    mounts: JSON.stringify(data.mounts ?? null, null, 2),
+    dns: network.dns == null ? [] : network.dns,
+    hostCpus: os.availableParallelism(),
+    hostMemory: Math.max(1, Math.floor(os.totalmem() / 1024 ** 3))
+  };
+}
+
+function validateChanges(value: unknown, current: ColimaSettings, minimumDisk: number): ColimaSettingsChanges {
+  const changes = record(value, 'settings');
+  const allowed = new Set(['cpu', 'memory', 'disk', 'kubernetes', 'docker', 'mounts', 'dns', 'modelRunner']);
+  if (!Object.keys(changes).length || Object.keys(changes).some((key) => !allowed.has(key))) throw new Error('Invalid settings changes');
+  if ('cpu' in changes && (typeof changes.cpu !== 'number' || !Number.isInteger(changes.cpu) ||
+      changes.cpu < 1 || changes.cpu > Math.max(current.hostCpus, current.cpu))) throw new Error('Invalid CPU count');
+  if ('memory' in changes && (typeof changes.memory !== 'number' || !Number.isFinite(changes.memory) ||
+      changes.memory < 1 || changes.memory > Math.max(current.hostMemory, current.memory))) throw new Error('Invalid memory size');
+  if ('disk' in changes && (typeof changes.disk !== 'number' || !Number.isSafeInteger(changes.disk) ||
+      changes.disk < Math.max(current.disk, minimumDisk))) throw new Error('Colima disks cannot be reduced');
+  if ('kubernetes' in changes && typeof changes.kubernetes !== 'boolean') throw new Error('Invalid Kubernetes setting');
+  if (changes.kubernetes === true && current.runtime !== 'docker' && current.runtime !== 'containerd') {
+    throw new Error('Kubernetes requires the Docker or containerd runtime');
+  }
+  if ('docker' in changes) {
+    if (current.runtime !== 'docker') throw new Error('The default instance does not use the Docker runtime');
+    if (typeof changes.docker !== 'string' || changes.docker.length > 1024 * 1024) throw new Error('Invalid Docker configuration');
+    jsonObject(changes.docker, 'Docker');
+  }
+  if ('mounts' in changes) {
+    if (typeof changes.mounts !== 'string' || changes.mounts.length > 1024 * 1024) throw new Error('Invalid mounts configuration');
+    parseMounts(changes.mounts);
+  }
+  if ('dns' in changes && (!Array.isArray(changes.dns) || changes.dns.length > 20 ||
+      !changes.dns.every((item: unknown) => typeof item === 'string' && isIP(item)))) throw new Error('Invalid DNS servers');
+  if ('modelRunner' in changes && (current.modelRunner === null ||
+      (changes.modelRunner !== 'docker' && changes.modelRunner !== 'ramalama'))) {
+    throw new Error('Model runner selection is unavailable');
+  }
+  return changes as ColimaSettingsChanges;
+}
+
+export function createSettingsService(options: {
+  home?: string;
+  environment?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  architecture?: string;
+  profile?: string;
+} = {}) {
+  const home = options.home ?? os.homedir();
+  const environment = options.environment ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const architecture = options.architecture ?? os.arch();
+  let version = 0;
+  let loaded: { location: string; file: string; text: string; settings: ColimaSettings } | null = null;
+
+  async function load(): Promise<ColimaSettings | null> {
+    const directory = await configDirectory(home, environment, platform);
+    const config = path.join(directory, options.profile ?? 'default', 'colima.yaml');
+    let file: string;
+    try {
+      file = await fs.realpath(config);
+    } catch (error) {
+      if (missing(error)) {
+        loaded = null;
+        return null;
+      }
+      throw error;
+    }
+    const text = await fs.readFile(file, 'utf8');
+    const settings = parseConfig(text, ++version, platform, architecture);
+    loaded = { location: config, file, text, settings };
+    return settings;
+  }
+
+  async function save(revision: unknown, input: unknown, minimumDisk = 0): Promise<ColimaSettings> {
+    if (!loaded || revision !== loaded.settings.revision) throw new Error('Settings changed; reload them before applying');
+    const previous = loaded;
+    const changes = validateChanges(input, previous.settings, minimumDisk);
+    if (await fs.realpath(previous.location) !== previous.file || await fs.readFile(previous.file, 'utf8') !== previous.text) {
+      throw new Error('Colima configuration changed externally; reload before applying');
+    }
+    const document = parseDocument(previous.text, { uniqueKeys: true });
+    for (const key of ['cpu', 'memory', 'disk'] as const) {
+      if (changes[key] !== undefined) document.set(key, changes[key]);
+    }
+    if (changes.kubernetes !== undefined) {
+      if (document.get('kubernetes') == null) document.set('kubernetes', {});
+      document.setIn(['kubernetes', 'enabled'], changes.kubernetes);
+    }
+    if (changes.docker !== undefined) document.set('docker', jsonObject(changes.docker, 'Docker'));
+    if (changes.mounts !== undefined) document.set('mounts', parseMounts(changes.mounts));
+    if (changes.modelRunner !== undefined) document.set('modelRunner', changes.modelRunner);
+    if (changes.dns !== undefined) {
+      if (document.get('network') == null) document.set('network', {});
+      document.setIn(['network', 'dns'], changes.dns);
+    }
+    const text = document.toString();
+    const settings = parseConfig(text, ++version, platform, architecture);
+    const mode = (await fs.stat(previous.file)).mode & 0o777;
+    const temporary = path.join(path.dirname(previous.file), `.${path.basename(previous.file)}.${randomUUID()}.tmp`);
+    try {
+      await fs.writeFile(temporary, text, { flag: 'wx', mode });
+      if (await fs.realpath(previous.location) !== previous.file || await fs.readFile(previous.file, 'utf8') !== previous.text) {
+        throw new Error('Colima configuration changed externally; reload before applying');
+      }
+      await fs.rename(temporary, previous.file);
+    } finally {
+      try {
+        await fs.unlink(temporary);
+      } catch (error) {
+        if (!missing(error)) throw error;
+      }
+    }
+    loaded = { location: previous.location, file: previous.file, text, settings };
+    return settings;
+  }
+
+  return { load, save };
+}

@@ -1,0 +1,404 @@
+// Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+import { useEffect, useRef, useState } from 'react';
+import { translate } from '../../i18n';
+import { usableProfileName, validProfileName } from '../../colimaProfiles';
+import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
+import type { ColimaInstance, ContainerPullProgress, LocalizedMessage } from '../../types';
+import { AboutDialog } from './AboutDialog';
+import { Builds } from './Builds';
+import { Containers } from './Containers';
+import { Images } from './Images';
+import { HubAccount } from './HubAccount';
+import { Settings } from './Settings';
+import { TerminalPanel, useTerminalPanel } from './TerminalPanel';
+import { Volumes } from './Volumes';
+import { Icon } from './icons';
+import { useDesktop } from './useDesktop';
+import { formatBytes } from './format';
+import { dialogKeys, localizedError, unwrap } from './uiUtils';
+
+type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
+
+const gettingStartedGuides = [
+  { id: 'profiles', title: 'guideProfiles', description: 'guideProfilesDescription', icon: 'brand' },
+  { id: 'configuration', title: 'guideConfiguration', description: 'guideConfigurationDescription', icon: 'settings' },
+  { id: 'runtimes', title: 'guideRuntimes', description: 'guideRuntimesDescription', icon: 'layers' },
+  { id: 'faq', title: 'guideFaq', description: 'guideFaqDescription', icon: 'wrench' }
+] as const;
+
+function bytes(value: unknown, locale: Locale): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—';
+  if (value === 0) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  const unit = Math.max(0, Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1));
+  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value / 1024 ** unit)} ${units[unit]}`;
+}
+
+function cpuTotal(instances: ColimaInstance[] | null): string {
+  if (!instances) return '—';
+  let total = 0;
+  for (const instance of instances) {
+    if (typeof instance.cpus !== 'number' || !Number.isFinite(instance.cpus)) return '—';
+    total += instance.cpus;
+  }
+  return String(total);
+}
+
+function statusText(status: unknown, t: Translate): string {
+  switch (status) {
+    case 'Running': return t('running');
+    case 'Stopped': return t('stopped');
+    case 'Starting': return t('statusStarting');
+    case 'Stopping': return t('statusStopping');
+    case 'Broken': return t('statusBroken');
+    case 'Unknown': return t('unknown');
+    default: return typeof status === 'string' && status ? status : t('unknown');
+  }
+}
+
+function BrandLogo({ className }: { className: string }) {
+  return <span className={`brand-logo ${className}`} aria-hidden="true" />;
+}
+
+function OperationOverlay({ operation, locale, t }: {
+  operation: { message: LocalizedMessage; detail?: string; pull?: ContainerPullProgress };
+  locale: Locale;
+  t: Translate;
+}) {
+  const [seconds, setSeconds] = useState(0);
+  const dialog = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.current?.focus();
+    const started = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => {
+      window.clearInterval(timer);
+      window.requestAnimationFrame(() => { if (previous?.isConnected) previous.focus(); });
+    };
+  }, []);
+  const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const { pull } = operation;
+  const current = pull?.layer ? pull.current : undefined;
+  const total = pull?.layer ? pull.total : undefined;
+  const measured = current !== undefined && total !== undefined;
+  const label = t(operation.message.key, operation.message.parameters);
+  return <div className="operation-backdrop">
+    <div ref={dialog} className="operation-dialog" role="dialog" aria-modal="true" aria-labelledby="operation-title" tabIndex={-1}
+      onKeyDown={(event) => { if (event.key === 'Tab' || event.key === 'Escape') event.preventDefault(); }}>
+      <div className="operation-heading"><span className="operation-spinner" aria-hidden="true" /><h2 id="operation-title" aria-live="polite">{label}</h2></div>
+      <p>{t('waitingOperation')}</p>
+      <progress className="operation-bar" aria-label={pull?.layer ? t('pullLayer', { layer: pull.layer }) : label}
+        {...(measured ? { value: current, max: total } : {})} />
+      {pull && <div className="operation-detail" role="status">
+        {pull.layer && <strong>{t('pullLayer', { layer: pull.layer })} · </strong>}{pull.status}
+        {measured && <> · {formatBytes(current, locale)} / {formatBytes(total, locale)}</>}
+      </div>}
+      {operation.detail && <div className="operation-detail" role="status">{operation.detail}</div>}
+      <div className="operation-elapsed">{t('elapsedOperation', { time })}</div>
+    </div>
+  </div>;
+}
+
+export function App() {
+  const desktop = useDesktop(window.desktop);
+  const { locale, snapshot, components, componentsError, containers, containerError, metrics, metricsError, loadError, errors, notice, installNotice, installError, installing, busy, search } = desktop;
+  const [page, setPage] = useState<'instances' | 'containers' | 'images' | 'volumes' | 'builds'>('instances');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [instanceDialog, setInstanceDialog] = useState<{ kind: 'create' } | { kind: 'delete'; name: string } | null>(null);
+  const [scopeLocked, setScopeLocked] = useState(false);
+  const [profileName, setProfileName] = useState('');
+  const instanceTrigger = useRef<HTMLElement | null>(null);
+  const [hubAccount, setHubAccount] = useState<string | null>(null);
+  const [hubAccountError, setHubAccountError] = useState<LocalizedMessage | null>(null);
+  const hubAccountRevision = useRef(0);
+  const [volumesVisited, setVolumesVisited] = useState(false);
+  const contentRef = useRef<HTMLElement>(null);
+  const terminalToggle = useRef<HTMLButtonElement>(null);
+  const terminal = useTerminalPanel(desktop.activeProfile);
+  useEffect(() => {
+    if (!window.desktop) return;
+    const removeSettings = window.desktop.onOpenSettings(() => {
+      setAboutOpen(false);
+      setSettingsOpen(true);
+    });
+    const removeAbout = window.desktop.onOpenAbout(() => setAboutOpen(true));
+    return () => { removeSettings(); removeAbout(); };
+  }, []);
+  useEffect(() => {
+    if (!window.desktop) return;
+    let active = true;
+    const revision = hubAccountRevision.current;
+    void window.desktop.hubAccount().then((result) => {
+      if (active && revision === hubAccountRevision.current) setHubAccount(unwrap(result));
+    }).catch((error: unknown) => {
+      if (active && revision === hubAccountRevision.current) setHubAccountError(localizedError(error));
+    });
+    return () => { active = false; };
+  }, []);
+  const t: Translate = (key, parameters) => translate(locale, key, parameters);
+  const instances = snapshot?.instances ?? null;
+  const running = instances?.filter((item) => item.status === 'Running').length ?? null;
+  const defaultInstance = instances?.find((item) => item.name === 'default');
+  const canStartDefault = instances !== null && (!defaultInstance || defaultInstance.status === 'Stopped');
+  const selectedInstance = instances?.find((item) => item.name === desktop.activeProfile);
+  const canStartSelected = instances !== null && (selectedInstance?.status === 'Stopped' || !selectedInstance && desktop.activeProfile === 'default');
+  const canStopSelected = selectedInstance?.status === 'Running';
+  const dockerAvailable = !!canStopSelected && !!desktop.socketPath &&
+    (typeof selectedInstance?.runtime !== 'string' || selectedInstance.runtime === 'docker');
+  const selectedStatus = loadError ? t('statusUnavailable') : !instances ? t('loadingStatus') :
+    selectedInstance ? statusText(selectedInstance.status, t) : t(desktop.activeProfile === 'default' ? 'stopped' : 'statusUnavailable');
+  const componentEntries = components ? [['Colima', components.colima], ['Buildx', components.buildx]] as const : [];
+  const missingComponent = componentEntries.some(([, component]) => component.status === 'missing');
+  const componentErrors = componentEntries.filter(([, component]) => component.status === 'error');
+  const query = search.trim().toLocaleLowerCase();
+  const filtered = instances?.filter((item) => item.name.toLocaleLowerCase().includes(query)) ?? [];
+  const profileExists = !!instances?.some((item) => item.name === profileName);
+  const blocked = busy || scopeLocked;
+
+  function closeInstanceDialog() {
+    setInstanceDialog(null);
+    window.requestAnimationFrame(() => { if (instanceTrigger.current?.isConnected) instanceTrigger.current.focus(); });
+  }
+
+  function navigate(nextPage: 'instances' | 'containers' | 'images' | 'volumes' | 'builds') {
+    if (nextPage === 'volumes') setVolumesVisited(true);
+    setPage(nextPage);
+    contentRef.current?.scrollTo({ top: 0 });
+  }
+
+  return (
+    <>
+      <div className="app-content" inert={blocked || instanceDialog !== null}>
+      <header className="topbar">
+        <div className="brand">
+          <BrandLogo className="header-logo" />
+          <span>Colima<span className="brand-light"> Desktop</span></span>
+          <span className="preview-badge">{t('preview')}</span>
+        </div>
+        <div className="topbar-right">
+          <div className="topbar-controls">
+            <span className="topbar-status" role="status"><span className={`status-dot${canStopSelected ? ' running' : loadError ? ' error' : ''}`} />
+              {t('activeInstance')}: <span className="topbar-profile-name" title={desktop.activeProfile}>{desktop.activeProfile}</span> · {selectedStatus}</span>
+            <button type="button" className="topbar-button" disabled={!canStartSelected || busy} onClick={() => void desktop.perform('start', desktop.activeProfile)}><Icon name="play" />{t('start')}</button>
+            <button type="button" className="topbar-button" disabled={!canStopSelected || busy} onClick={() => void desktop.perform('stop', desktop.activeProfile)}><Icon name="stop" />{t('stop')}</button>
+          </div>
+          <button id="open-settings" type="button" className="topbar-button topbar-settings" aria-label={t('settings')} title={t('settings')} onClick={() => setSettingsOpen(true)}><Icon name="settings" /></button>
+          <button id="open-hub-account" className="avatar" type="button" aria-label={t('hubAccount')} title={hubAccount ? t('hubSignedIn', { name: hubAccount }) : t('hubSignIn')}
+            aria-haspopup="dialog" onClick={() => setHubOpen(true)}><Icon name="user" /></button>
+        </div>
+      </header>
+
+      <div className="app-layout" hidden={settingsOpen}>
+        <aside className="sidebar">
+          <div className="sidebar-section">{t('workspace')}</div>
+          <nav aria-label={t('navigation')}>
+            <button id="nav-instances" className={`nav-item${page === 'instances' ? ' active' : ''}`} type="button" aria-current={page === 'instances' ? 'page' : undefined} onClick={() => navigate('instances')}><Icon name="grid" /><span>{t('instances')}</span></button>
+            <button id="nav-containers" className={`nav-item${page === 'containers' ? ' active' : ''}`} type="button" aria-current={page === 'containers' ? 'page' : undefined} onClick={() => navigate('containers')}><Icon name="box" /><span>{t('containers')}</span></button>
+            <button id="nav-images" className={`nav-item${page === 'images' ? ' active' : ''}`} type="button" aria-current={page === 'images' ? 'page' : undefined} onClick={() => navigate('images')}><Icon name="layers" /><span>{t('images')}</span></button>
+            <button id="nav-volumes" className={`nav-item${page === 'volumes' ? ' active' : ''}`} type="button" aria-current={page === 'volumes' ? 'page' : undefined} onClick={() => navigate('volumes')}><Icon name="disk" /><span>{t('volumes')}</span></button>
+            <button id="nav-builds" className={`nav-item${page === 'builds' ? ' active' : ''}`} type="button" aria-current={page === 'builds' ? 'page' : undefined} onClick={() => navigate('builds')}><Icon name="wrench" /><span>{t('builds')}</span></button>
+          </nav>
+          <div className="sidebar-bottom">
+            <div className="sidebar-card">
+              <div className="sidebar-card-icon"><BrandLogo className="brand-symbol" /></div>
+              <strong>{t('poweredBy')}</strong>
+              <p>{t('sidebarDescription')}</p>
+              {components ? <dl className="sidebar-components" aria-label={t('componentVersions')}>
+                {componentEntries.map(([name, component]) => <div key={name}>
+                  <dt>{name}</dt>
+                  <dd><span className={`status-dot ${component.status === 'installed' ? 'running' : 'error'}`} aria-hidden="true" />
+                    {component.status === 'installed' ? component.version : t(component.status === 'missing' ? 'componentMissing' : 'componentUnavailable')}
+                  </dd>
+                </div>)}
+              </dl> : !componentsError && <p className="sidebar-install-message" role="status">{t('componentChecking')}</p>}
+              {missingComponent && <button id="install-colima" className="button button-primary sidebar-install" type="button" disabled={busy} aria-busy={installing} onClick={() => void desktop.installColima()}><Icon name="download" /><span>{t(installing ? 'installingShort' : 'installLatestColima')}</span></button>}
+              {componentErrors.map(([name, component]) => component.status === 'error' &&
+                <p key={name} className="sidebar-install-message sidebar-install-error" role="alert">{name}: {t(component.error.key, component.error.parameters)}</p>)}
+              {componentsError && <p className="sidebar-install-message sidebar-install-error" role="alert">{t(componentsError.key, componentsError.parameters)}</p>}
+              {(componentsError || componentErrors.length > 0) && <button className="text-button guide-button" type="button" disabled={busy} onClick={() => void desktop.refreshComponents()}>{t('componentRetry')}</button>}
+              {installNotice && <p className="sidebar-install-message" role="status">{t(installNotice.key, installNotice.parameters)}</p>}
+              {installError && <p className="sidebar-install-message sidebar-install-error" role="alert">{t(installError.key, installError.parameters)}</p>}
+              <button className="text-button guide-button" type="button" onClick={() => void desktop.openInstallGuide()}><span>{t('installGuide')}</span><Icon name="arrow" /></button>
+            </div>
+            <div className="sidebar-version">COLIMA DESKTOP <span>{__ABOUT_INFO__.version}</span></div>
+          </div>
+        </aside>
+
+        <main className="main-content" ref={contentRef}>
+          <div className="content-wrap">
+            <div id="notice" className="notice" role="status" hidden={!notice}>{notice ? t(notice.key, notice.parameters) : ''}</div>
+            <div id="error" className="notice notice-error" role="alert" hidden={errors.length === 0}>
+              <span id="error-text">{errors.map((error) => t(error.key, error.parameters)).join(' ')}</span>
+              <button className="text-button guide-button" type="button" onClick={() => void desktop.openInstallGuide()}><span>{t('viewInstallGuide')}</span><Icon name="external" /></button>
+            </div>
+            <div hidden={page !== 'instances'}>
+            <section className="page-heading">
+              <div>
+                <div className="eyebrow"><span>{t('workspace')}</span><span className="separator">/</span><span>{t('instances')}</span></div>
+                <h1>{t('instances')}</h1>
+                <p>{t('pageDescription')}</p>
+              </div>
+              <div className="instance-heading-actions">
+                <button id="start-default" className="button" type="button" disabled={!canStartDefault || busy} onClick={() => void desktop.perform('start', 'default')}>
+                  <Icon name="play" /><span>{t(busy ? 'operationInProgress' : 'startDefault')}</span>
+                </button>
+                <button id="create-instance" className="button button-primary" type="button" disabled={!instances || busy} onClick={(event) => {
+                  instanceTrigger.current = event.currentTarget;
+                  setProfileName('');
+                  setInstanceDialog({ kind: 'create' });
+                }}><Icon name="plus" />{t('createProfile')}</button>
+              </div>
+            </section>
+
+            <p className="instance-scope-hint">{t('profileScopeHint')}</p>
+            <section className="overview" aria-label={t('overview')}>
+              <div className="metric"><div className="metric-icon blue"><Icon name="server" /></div><div><span>{t('totalInstances')}</span><strong id="total-count">{instances?.length ?? '—'}</strong><small>{t('colimaInstances')}</small></div></div>
+              <div className="metric"><div className="metric-icon green"><Icon name="play" /></div><div><span>{t('running')}</span><strong id="running-count">{running ?? '—'}</strong><small>{t('activeEnvironments')}</small></div></div>
+              <div className="metric"><div className="metric-icon violet"><Icon name="grid" /></div><div><span>{t('cpuConfiguration')}</span><strong id="cpu-count">{cpuTotal(instances)}</strong><small>{t('allocatedCpus')}</small></div></div>
+            </section>
+
+            <section className="instances-section">
+              <div className="section-heading">
+                <div><h2>{t('allInstances')}</h2><p>{t('manageInstances')}</p></div>
+                <div className="table-tools">
+                  <label className="search"><Icon name="search" /><input id="search" type="search" placeholder={t('searchInstances')} aria-label={t('searchInstances')} value={search} onChange={(event) => desktop.setSearch(event.currentTarget.value)} /></label>
+                  <button id="refresh" className="button button-icon" type="button" title={t('refreshInstances')} aria-label={t('refreshInstances')} onClick={desktop.refresh}><Icon name="refresh" /></button>
+                </div>
+              </div>
+              <div className="table-container">
+                <table>
+                  <thead><tr><th>{t('name')}</th><th>{t('status')}</th><th>{t('architecture')}</th><th>CPU</th><th>{t('memory')}</th><th>{t('disk')}</th><th>{t('runtime')}</th><th>{t('actions')}</th></tr></thead>
+                  <tbody id="instance-rows">
+                    {!instances && <tr><td className="empty-state" colSpan={8}>{t(loadError ? 'loadFailed' : 'loadingStatus')}</td></tr>}
+                    {instances && filtered.length === 0 && <tr><td className="empty-state" colSpan={8}>{t(query ? 'noMatches' : 'noInstances')}</td></tr>}
+                    {filtered.map((instance) => {
+                      const action = instance.status === 'Running' ? 'stop' : instance.status === 'Stopped' ? 'start' : null;
+                      const canDelete = instance.status === 'Stopped' || instance.status === 'Broken';
+                      return (
+                        <tr key={instance.name}>
+                          <td className="instance-name">{instance.name}</td>
+                          <td><span className="status"><span className={`status-dot${instance.status === 'Running' ? ' running' : ''}`} />{statusText(instance.status, t)}</span></td>
+                          <td>{typeof instance.arch === 'string' && instance.arch || '—'}</td>
+                          <td>{typeof instance.cpus === 'number' && Number.isFinite(instance.cpus) ? String(instance.cpus) : '—'}</td>
+                          <td>{bytes(instance.memory, locale)}</td>
+                          <td>{bytes(instance.disk, locale)}</td>
+                          <td>{typeof instance.runtime === 'string' && instance.runtime || '—'}</td>
+                          <td><div className="instance-row-actions">
+                            {action && <button className="row-action" type="button" aria-label={t('actionLabel', { action: t(action), name: instance.name })} disabled={busy} onClick={() => void desktop.perform(action, instance.name)}>{t(action)}</button>}
+                            <button className="row-action" type="button" disabled={busy || !usableProfileName(instance.name) || instance.name === desktop.activeProfile}
+                              aria-label={t('actionLabel', { action: t(instance.name === desktop.activeProfile ? 'profileActive' : 'profileUse'), name: instance.name })}
+                              onClick={() => void desktop.selectProfile(instance.name)}>{t(instance.name === desktop.activeProfile ? 'profileActive' : 'profileUse')}</button>
+                            <button className="row-action danger" type="button" disabled={busy || !canDelete || !usableProfileName(instance.name)}
+                              title={t(canDelete ? 'deleteProfile' : 'profileStopBeforeDelete')}
+                              aria-label={t('actionLabel', { action: t('deleteProfile'), name: instance.name })}
+                              onClick={(event) => { instanceTrigger.current = event.currentTarget; setInstanceDialog({ kind: 'delete', name: instance.name }); }}><Icon name="trash" /></button>
+                          </div></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="table-footer instance-table-footer" id="table-count">
+                <span>{instances && !defaultInstance && desktop.activeProfile !== 'default' &&
+                  <button id="use-default-instance" className="text-button" type="button" disabled={busy}
+                    onClick={() => void desktop.selectProfile('default')}>{t('actionLabel', { action: t('profileUse'), name: 'default' })}</button>}</span>
+                <span>{instances ? t('shownCount', { shown: filtered.length, total: instances.length }) : t(loadError ? 'instancesUnavailable' : 'loadingInstances')}</span>
+              </div>
+            </section>
+
+            <section className="getting-started">
+              <div className="section-heading"><div><h2>{t('gettingStarted')}</h2><p>{t('gettingStartedDescription')}</p></div></div>
+              {desktop.guideError && <div className="notice notice-error" role="alert">{t(desktop.guideError.key, desktop.guideError.parameters)}</div>}
+              <div className="guide-grid">
+                {gettingStartedGuides.map((guide) => <div className="guide-card" key={guide.id}>
+                  <div className={`guide-icon${guide.id === 'configuration' ? ' teal' : ''}`}>
+                    {guide.icon === 'brand' ? <BrandLogo className="brand-symbol" /> : <Icon name={guide.icon} />}
+                  </div>
+                  <div className="guide-content"><strong>{t(guide.title)}</strong><p>{t(guide.description)}</p>
+                    <button id={`guide-${guide.id}`} className="text-button guide-button" type="button"
+                      aria-label={t('guideOpenLabel', { name: t(guide.title) })} onClick={() => void desktop.openColimaGuide(guide.id)}>
+                      <span>{t('guideOpen')}</span><Icon name="external" />
+                    </button>
+                  </div>
+                </div>)}
+              </div>
+            </section>
+            </div>
+            <div hidden={page !== 'containers'}>
+              <Containers key={desktop.activeProfile} t={t} locale={locale} containers={containers} metrics={metrics} metricsFailed={!!metricsError} visible={page === 'containers' && !settingsOpen}
+                loading={!instances && !loadError || dockerAvailable && !containers && !containerError}
+                unavailable={!!loadError || !!containerError || !!instances && !dockerAvailable && !canStartSelected}
+                stopped={!!instances && !canStopSelected && canStartSelected} busy={busy} refresh={desktop.refresh} socketPath={desktop.socketPath}
+                perform={desktop.performContainers} loadImage={desktop.loadContainerImage} bridge={window.desktop} create={desktop.createContainer}
+                openShell={window.desktop && terminal.canAdd ? terminal.add : undefined} />
+            </div>
+            {page === 'images' && <Images key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={dockerAvailable}
+              loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected}
+              busy={busy} onScopeLock={setScopeLocked} runImage={desktop.runImage} onContainerChanged={desktop.refresh} hubAccount={hubAccount}
+              onHubSignIn={() => setHubOpen(true)} pullHubImage={desktop.pullHubImage} />}
+            {volumesVisited && <div hidden={page !== 'volumes'}><Volumes key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={dockerAvailable}
+              visible={page === 'volumes'} loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} busy={busy} onScopeLock={setScopeLocked} /></div>}
+            {page === 'builds' && <Builds t={t} locale={locale} bridge={window.desktop} />}
+          </div>
+        </main>
+      </div>
+
+      {settingsOpen && <Settings t={t} locale={locale} theme={desktop.theme} bridge={window.desktop} busy={busy}
+        preferenceErrors={desktop.preferenceErrors} installNotice={installNotice} installError={installError} installing={installing} onInstall={desktop.installColima}
+        onLanguage={desktop.changeLanguage} onTheme={desktop.changeTheme}
+        onClose={() => setSettingsOpen(false)} />}
+
+      {window.desktop && <TerminalPanel panel={terminal} bridge={window.desktop} t={t} visible={terminal.open && !settingsOpen} hide={() => {
+        terminal.toggle();
+        terminalToggle.current?.focus();
+      }} />}
+      <footer className="statusbar">
+        <div><span id="status-dot" className={`status-dot${loadError ? ' error' : running ? ' running' : ''}`} /><span id="footer-status">{loadError ? t('statusUnavailable') : instances ? t('runningCount', { count: running ?? 0 }) : t('connecting')}</span></div>
+        <div className="statusbar-right">
+          <span id="footer-version">{snapshot?.version || `Colima Desktop · ${t('preview')}`}</span>
+          <button id="terminal-toggle" ref={terminalToggle} type="button" className="terminal-button" aria-expanded={terminal.open && !settingsOpen}
+            aria-controls="terminal-panel" disabled={!window.desktop || settingsOpen} onClick={terminal.toggle}><Icon name="terminal" />{t('terminal')}</button>
+        </div>
+      </footer>
+      </div>
+      {instanceDialog && <div className="dialog-backdrop" onKeyDown={(event) => dialogKeys(event, closeInstanceDialog)}>
+        <div className="confirm-dialog" role={instanceDialog.kind === 'delete' ? 'alertdialog' : 'dialog'} aria-modal="true"
+          aria-labelledby="instance-dialog-title" aria-describedby="instance-dialog-description">
+          {instanceDialog.kind === 'create' ? <form onSubmit={(event) => {
+            event.preventDefault();
+            if (!validProfileName(profileName) || profileExists) return;
+            closeInstanceDialog();
+            void desktop.perform('create', profileName);
+          }}>
+            <h2 id="instance-dialog-title">{t('createProfile')}</h2>
+            <p id="instance-dialog-description">{t('createProfileDescription')}</p>
+            <label className="settings-field"><span>{t('name')}</span>
+              <input autoFocus value={profileName} maxLength={52} aria-describedby="profile-name-hint" onChange={(event) => setProfileName(event.currentTarget.value)} />
+              <small id="profile-name-hint">{t('profileNameHint')}</small>
+            </label>
+            {profileName && (!validProfileName(profileName) || profileExists) && <p role="alert">{t(profileExists ? 'profileExisting' : 'profileNameInvalid')}</p>}
+            <div className="dialog-actions"><button type="button" className="button" onClick={closeInstanceDialog}>{t('cancel')}</button>
+              <button type="submit" className="button button-primary" disabled={!validProfileName(profileName) || profileExists}>{t('createAndStart')}</button></div>
+          </form> : <>
+            <h2 id="instance-dialog-title">{t('deleteProfile')}</h2>
+            <p id="instance-dialog-description">{t('profileDeleteWarning', { name: instanceDialog.name })}</p>
+            <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeInstanceDialog}>{t('cancel')}</button>
+              <button type="button" className="button button-danger" onClick={() => {
+                const name = instanceDialog.name;
+                closeInstanceDialog();
+                void desktop.perform('delete', name);
+              }}>{t('deleteProfile')}</button></div>
+          </>}
+        </div>
+      </div>}
+      {aboutOpen && !blocked && <AboutDialog t={t} onClose={() => setAboutOpen(false)} />}
+      {hubOpen && !blocked && <HubAccount t={t} bridge={window.desktop} account={hubAccount} accountError={hubAccountError}
+        onAccount={(account) => { hubAccountRevision.current++; setHubAccount(account); setHubAccountError(null); }} onClose={() => setHubOpen(false)} />}
+      {blocked && <OperationOverlay operation={desktop.operation ?? { message: { key: 'operationInProgress', parameters: {} } }} locale={locale} t={t} />}
+    </>
+  );
+}

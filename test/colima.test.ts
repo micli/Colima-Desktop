@@ -7,6 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { ColimaError, commandEnvironment, createColima, parseInstances } from '../src/main/services/colimaService';
 import { createColimaInstaller } from '../src/main/services/colimaInstaller';
+import { defaultRegistryMirrors } from '../src/registryMirrors';
 import type { TranslationKey } from '../src/i18n';
 
 const executable = path.resolve(__dirname, '../../../test/fixtures/colima');
@@ -68,6 +69,31 @@ test('reads actual command output and passes profile names as one argument', asy
   assert.ok(commands.every((command) => command.profileEnv === null));
 });
 
+test('stops every running profile and reports failed or unknown statuses', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-stop-all-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const log = path.join(directory, 'commands.log');
+  const failure = path.join(directory, 'failure');
+  const list = [
+    { name: 'default', status: 'Running' }, { name: 'dev', status: 'Running' },
+    { name: 'stopped', status: 'Stopped' }, { name: 'broken', status: 'Broken' }
+  ].map((item) => JSON.stringify(item)).join('\n');
+  const options = { ...environment, FAKE_COLIMA_LOG: log, FAKE_COLIMA_LIST: list };
+  await createColima({ executable, environment: options }).stopAll();
+  let commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(commands.filter((command) => command.args[0] === 'stop').map((command) => command.args[1]).sort(),
+    ['--profile=default', '--profile=dev']);
+  fs.writeFileSync(failure, 'stop failed');
+  await assert.rejects(createColima({
+    executable, environment: { ...options, FAKE_COLIMA_PROGRESS: 'stopping', FAKE_COLIMA_ACTION_ERROR_FILE: failure }
+  }).stopAll(), /default:.*stop failed.*dev:.*stop failed|dev:.*stop failed.*default:.*stop failed/s);
+  commands = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(commands.filter((command) => command.args[0] === 'stop').length, 4);
+  await assert.rejects(createColima({
+    executable, environment: { ...options, FAKE_COLIMA_LIST: `${list}\n{"name":"unknown","status":"Starting"}` }
+  }).stopAll(), /unknown: unknown status Starting/);
+});
+
 test('reports invalid actions, invalid profiles, missing commands and command errors', async () => {
   const colima = createColima({ executable, environment });
   await assert.rejects(colima.perform('restart', 'default'), hasKey('errorInvalidAction'));
@@ -102,6 +128,20 @@ test('creates and completely deletes named profiles without accepting aliases or
   for (const name of ['DEV', 'Dev_1', 'a'.repeat(53)]) {
     await assert.rejects(colima.perform('create', name), hasKey('errorInvalidProfile'));
   }
+});
+
+test('passes default mirrors to Colima when starting a new instance', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-default-mirrors-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const log = path.join(directory, 'commands.log');
+  const colima = createColima({ executable, environment: { ...environment, FAKE_COLIMA_LOG: log } });
+  assert.equal(await colima.supportsRegistryMirrors(), true);
+  await colima.perform('create', 'dev', undefined, defaultRegistryMirrors);
+  const commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(commands.map((command) => command.args), [
+    ['start', '--help'],
+    ['start', '--profile=dev', ...defaultRegistryMirrors.map((mirror) => `--registry-mirror=${mirror}`)]
+  ]);
 });
 
 test('detects component versions independently of the Colima instance list', async (t) => {

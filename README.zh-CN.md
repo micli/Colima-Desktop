@@ -23,6 +23,7 @@ Colima Desktop 是面向 macOS 和 Linux 的开源桌面应用，为
 
 * [使用指南](docs/usage.zh-CN.md)
 * [架构与设计](docs/design.zh-CN.md)
+* [构建和打包指南](docs/packaging.zh-CN.md)
 
 ## 快速开始
 
@@ -251,6 +252,8 @@ docker --host "unix://$HOME/.colima/default/docker.sock" image pull busybox:late
 ├── docs
 │   ├── design.md
 │   ├── design.zh-CN.md
+│   ├── packaging.md
+│   ├── packaging.zh-CN.md
 │   ├── usage.md
 │   └── usage.zh-CN.md
 ├── electron.vite.config.ts
@@ -338,6 +341,7 @@ docker --host "unix://$HOME/.colima/default/docker.sock" image pull busybox:late
 │       └── terminal-entry.cjs
 ├── scripts
 │   ├── launch-electron.cjs
+│   ├── package-all.cjs
 │   └── package-app.cjs
 └── vendor
     └── colima
@@ -365,6 +369,8 @@ Windows 应用程序图标使用 `src/assets/icon-windows.ico`。
 首次启动时，应用根据系统语言选择界面语言；不支持的语言使用英语。
 通过窗口右上角的设置按钮，可以切换语言和浅色、深色或跟随系统的外观。
 选择会立即生效并保存在本机。已打包的 macOS 应用还可以设置登录时启动。
+常规设置还可以选择退出应用时停止所有运行中的 Colima 实例，此选项默认关闭。
+关闭窗口不等于退出应用。如果操作尚未完成或实例停止失败，应用会保持运行并显示错误。
 
 设置页面提供所选 Colima 实例的 CPU、内存、磁盘、文件挂载、DNS、
 Docker daemon 配置和 Kubernetes 设置。需要先启动一次实例以生成配置文件。
@@ -376,6 +382,14 @@ Docker daemon 配置使用 JSON 对象；应用时会替换整个 Docker 配置�
 界面中的日志轮转示例仅供参考，不会自动应用。日志默认设置只影响修改后新建且未单独指定日志配置的容器。
 应用只检查 JSON 格式，错误的配置项仍可能导致 Docker 无法启动。
 设置页面提供 [Docker daemon 配置文档](https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file)的入口，可查看全部可用选项。
+在 Docker 引擎设置中，点击添加并在弹窗中逐个输入 HTTP 或 HTTPS 格式的 Docker Hub 镜像站地址；选中列表中的地址后，可以删除或调整顺序，再应用修改。
+该列表为所选实例配置 `registry-mirrors`；如果同时修改 JSON 编辑器中的该字段，以列表为准。
+未配置镜像站的 Docker 实例会自动使用 `https://docker.xuanyuan.me`、`https://docker.1ms.run` 和 `https://docker.m.daocloud.io`。
+已有镜像站配置及明确的空列表会被保留；清空列表并应用即可禁用默认镜像站。
+新建实例会保留 Colima 模板中的镜像站设置和非 Docker 运行时；旧版 Colima 会在首次创建后自动停止并重新启动，以应用默认镜像站。
+这些镜像站由第三方运营，可能获知请求者的 IP 地址和镜像名称，请只使用信任的服务。
+停止并重新启动实例后生效。镜像站的选择和回退由 Docker 处理，不替代 Docker Hub 的搜索或登录。
+创建容器时，可以选择手动输入已知的 Docker Hub 镜像名和标签，无需搜索或加载标签列表即可拉取。
 
 文件挂载使用 JSON 数组：`null` 表示不挂载，空数组表示可写挂载用户主目录。
 如果配置文件在编辑期间被其他程序修改，需要重新加载后再应用。
@@ -420,20 +434,27 @@ macOS 上，`npm start` 和 `npm run dev` 会使用带原生图标的专用 Elec
 避免启动和退出时显示默认图标。首次启动会在 `.cache/electron-runtime` 中创建缓存，
 不会修改原始 Electron 安装。关闭应用后可以删除该缓存；下次启动时会重新生成。
 
-### 本地打包
+### 构建和打包
 
-在目标操作系统上运行：
+在目标操作系统上安装 Node.js 22.12 或更高版本并运行 `npm ci`，然后执行：
 
 ```bash
 npm run package
 ```
 
-应用会生成在 `release/` 下新的构建目录中，不会覆盖之前的构建。
-macOS 应用使用临时本地签名，未经 Apple 公证，不适合直接分发。
-Linux 构建包含 PNG 图标和 `io.github.micli.colimadesktop.desktop`；
-将该桌面入口复制到 `~/.local/share/applications/` 即可注册。
-桌面入口使用打包时的绝对路径，移动应用后需要更新入口或重新打包。
-Windows 构建会嵌入 ICO 图标，但当前 Colima 安装和 Docker Socket 后端尚不支持 Windows。
+也可以分别使用 `npm run package:macos`、`npm run package:linux` 或
+`npm run package:windows`。每个命令必须在对应系统上运行，构建目标为当前 Node.js 的架构。
+应用生成在 `release/` 下的新目录中，不会覆盖之前的构建。
+
+总命令通过 GitHub Actions 构建并下载 macOS、Linux 的 arm64 和 x64 产物，以及 Windows x64 产物：
+
+```bash
+npm run package:all
+```
+
+默认 macOS 构建使用临时签名且未经公证。Windows 构建未签名，
+并且 Colima 安装和 Docker Socket 后端目前不支持 Windows。
+签名、公证、GitHub Actions 配置和 Linux 桌面入口说明见[构建和打包指南](docs/packaging.zh-CN.md)。
 
 运行测试：
 

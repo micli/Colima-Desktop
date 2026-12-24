@@ -31,3 +31,9 @@ pnpm-debug.log*
 .Spotlight-V100
 .Trashes
 
+# Local Apple Developer certificate
+/developerID_application.cer
+*.p12
+*.pfx
+*.p8
+

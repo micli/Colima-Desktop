@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { parse } from 'yaml';
+import { defaultRegistryMirrors } from '../src/registryMirrors';
 
 const root = process.env.COLIMA_TEST_ROOT || path.resolve(__dirname, '../../..');
 
@@ -1059,7 +1061,7 @@ test('Electron applies Colima settings and preserves language and theme', {
   const log = path.join(directory, 'commands.log');
   const externalUrlLog = path.join(directory, 'external-url');
   fs.mkdirSync(path.dirname(configFile), { recursive: true });
-  fs.writeFileSync(configFile, 'cpu: 2\nmemory: 2\ndisk: 100\nruntime: docker\nkubernetes:\n  enabled: false\n  version: v1.30.0+k3s1\nnetwork:\n  dns: []\ndocker: {}\nmounts: []\nenv:\n  KEEP: value\n');
+  fs.writeFileSync(configFile, 'cpu: 2\nmemory: 2\ndisk: 100\nruntime: docker\nkubernetes:\n  enabled: false\n  version: v1.30.0+k3s1\nnetwork:\n  dns: []\ndocker:\n  registry-mirrors: []\nmounts: []\nenv:\n  KEEP: value\n');
   const children: ChildProcess[] = [];
   const sockets: WebSocket[] = [];
   t.after(async () => {
@@ -1093,6 +1095,7 @@ test('Electron applies Colima settings and preserves language and theme', {
   const window = await connectToWindow(primary.child, primary.output).catch((error: unknown) => {
     throw new Error(`Could not connect to test window:\n${primary.output()}`, { cause: error });
   });
+  await window.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   sockets.push(window.socket);
   await waitFor(async () => (await window.evaluate<string | undefined>("document.querySelector('#total-count')?.textContent")) === '1', 'default instance');
   assert.equal(await window.evaluate("document.querySelector('#language') === null"), true);
@@ -1121,6 +1124,11 @@ test('Electron applies Colima settings and preserves language and theme', {
   await waitFor(() => window.evaluate<boolean>("!document.querySelector('.getting-started [role=alert]')"), 'Colima guide error cleared');
   await window.evaluate("document.querySelector('#open-settings').click()");
   await waitFor(async () => await window.evaluate<boolean>("!!document.querySelector('input[name=theme]')"), 'settings');
+  await waitFor(async () => await window.evaluate<boolean>("!!document.querySelector('#settings-stop-on-quit')"), 'stop on quit setting');
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#settings-stop-on-quit').checked"), false);
+  await window.evaluate("document.querySelector('#settings-stop-on-quit').click()");
+  await waitFor(() => fs.existsSync(path.join(profile, 'desktop-preferences.json')) &&
+    JSON.parse(fs.readFileSync(path.join(profile, 'desktop-preferences.json'), 'utf8')).stopOnQuit === true, 'stop on quit saved');
   assert.equal(await window.evaluate<boolean>("!!document.querySelector('#settings-apply')"), false);
   for (const id of ['extensions', 'beta', 'notifications', 'advanced', 'ai']) {
     assert.equal(await window.evaluate(`!!document.querySelector('#settings-nav-${id}')`), false, `${id} must not appear without a usable setting`);
@@ -1174,9 +1182,16 @@ test('Electron applies Colima settings and preserves language and theme', {
     text: document.querySelector('.settings-content').textContent
   })`);
   assert.deepEqual(JSON.parse(engineHelp.example), { 'log-driver': 'json-file', 'log-opts': { 'max-size': '20m', 'max-file': '5' } });
-  assert.deepEqual(JSON.parse(engineHelp.editor), {}, 'the example must not change the current configuration');
+  assert.deepEqual(JSON.parse(engineHelp.editor), { 'registry-mirrors': [] }, 'the example must not change the current configuration');
   assert.match(engineHelp.text, /not applied automatically/);
   assert.match(engineHelp.text, /existing containers are unaffected/);
+  assert.equal(await window.evaluate<boolean>(`(() => {
+    const editor = document.querySelector('.settings-editor');
+    const example = document.querySelector('.settings-engine-example');
+    const mirrors = document.querySelector('.settings-mirrors');
+    return !!(editor.compareDocumentPosition(example) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      !!(example.compareDocumentPosition(mirrors) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })()`), true, 'the engine example should precede mirror settings');
   await window.evaluate("document.querySelector('#engine-docs').click()");
   await waitFor(() => fs.readFileSync(externalUrlLog, 'utf8') === 'https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file', 'Docker documentation to open');
   assert.equal(fs.readFileSync(externalUrlLog, 'utf8'), 'https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file');
@@ -1209,12 +1224,93 @@ test('Electron applies Colima settings and preserves language and theme', {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, '{"debug":true}');
     input.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
+  for (const width of [1024, 1440]) {
+    await window.send('Emulation.setDeviceMetricsOverride', { width, height: 680, deviceScaleFactor: 1, mobile: false });
+    const layout = await window.evaluate<{ listRight: number; actionsLeft: number; actionsRight: number; contentRight: number }>(`(() => {
+      const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+      return { listRight: bounds('.settings-mirrors-list').right, actionsLeft: bounds('.settings-mirrors-actions').left,
+        actionsRight: bounds('.settings-mirrors-actions').right, contentRight: bounds('.settings-content').right };
+    })()`);
+    assert.ok(layout.listRight < layout.actionsLeft && layout.actionsRight <= layout.contentRight, `mirror actions must fit beside the list at ${width}px`);
+  }
+  await window.send('Emulation.clearDeviceMetricsOverride');
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#settings-mirror-remove').disabled"), true);
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#settings-mirror-up').disabled && document.querySelector('#settings-mirror-down').disabled"), true);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#settings-mirror-url')"), false);
+  const openMirrorDialog = async () => {
+    await window.evaluate("document.querySelector('#settings-mirror-add').focus(); document.querySelector('#settings-mirror-add').click()");
+    await waitFor(() => window.evaluate<boolean>("!!document.querySelector('dialog.settings-mirror-dialog:modal')"), 'mirror modal');
+    await waitFor(() => window.evaluate<boolean>("document.activeElement?.id === 'settings-mirror-url'"), 'mirror input focus');
+  };
+  const enterMirror = async (value: string) => window.evaluate(`(() => {
+    const input = document.querySelector('#settings-mirror-url');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const closeMirrorDialog = async () => {
+    await waitFor(() => window.evaluate<boolean>("!document.querySelector('.settings-mirror-dialog')"), 'mirror modal closed').catch(async (error: unknown) => {
+      const state = await window.evaluate<string>("document.querySelector('.settings-mirror-dialog')?.textContent || ''");
+      throw new Error(`Mirror dialog did not close: ${state}`, { cause: error });
+    });
+    await waitFor(() => window.evaluate<boolean>("document.activeElement?.id === 'settings-mirror-add'"), 'mirror button focus restored');
+  };
+  await openMirrorDialog();
+  for (const width of [1024, 1440]) {
+    await window.send('Emulation.setDeviceMetricsOverride', { width, height: 680, deviceScaleFactor: 1, mobile: false });
+    const dialog = await window.evaluate<{ left: number; top: number; right: number; bottom: number; width: number }>(`(() => {
+      const rect = document.querySelector('.settings-mirror-dialog').getBoundingClientRect();
+      return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width };
+    })()`);
+    assert.ok(dialog.left >= 0 && dialog.top >= 0 && dialog.right <= width && dialog.bottom <= 680, `mirror modal must fit at ${width}px`);
+    assert.ok(Math.abs((dialog.left + dialog.width / 2) - width / 2) < 1, 'mirror modal must be centered');
+  }
+  await window.send('Emulation.clearDeviceMetricsOverride');
+  await window.evaluate("document.querySelector('#settings-close').focus()");
+  assert.equal(await window.evaluate<boolean>("document.activeElement?.id === 'settings-mirror-url'"), true, 'modal blocks background focus');
+  await window.evaluate("document.querySelector('#settings-mirror-url').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }))");
+  assert.equal(await window.evaluate<string>("document.activeElement.id"), 'settings-mirror-confirm');
+  await window.evaluate("document.querySelector('#settings-mirror-url').focus()");
+  await enterMirror('not-a-url');
+  await window.evaluate("document.querySelector('#settings-mirror-confirm').click()");
+  assert.match(await window.evaluate<string>("document.querySelector('.settings-mirror-dialog [role=alert]').textContent"), /valid HTTP or HTTPS/);
+  assert.equal(await window.evaluate<number>("document.querySelectorAll('[name=registry-mirror]').length"), 0);
+  await enterMirror('https://cancelled.example');
+  await window.evaluate("document.querySelector('#settings-mirror-cancel').click()");
+  await closeMirrorDialog();
+  assert.equal(await window.evaluate<number>("document.querySelectorAll('[name=registry-mirror]').length"), 0);
+  await openMirrorDialog();
+  assert.equal(await window.evaluate<string>("document.querySelector('#settings-mirror-url').value"), '');
+  await window.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await window.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await closeMirrorDialog();
+  for (const url of ['https://mirror.example', 'https://temporary.example', 'http://localhost:5000']) {
+    await openMirrorDialog();
+    await enterMirror(url);
+    await window.evaluate("document.querySelector('#settings-mirror-confirm').click()");
+    await closeMirrorDialog();
+  }
+  const mirrorValues = () => window.evaluate<string[]>("[...document.querySelectorAll('.settings-mirror-option span')].map(item => item.textContent)");
+  assert.deepEqual(await mirrorValues(), ['https://mirror.example', 'https://temporary.example', 'http://localhost:5000']);
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#settings-mirror-down').disabled"), true);
+  await window.evaluate("document.querySelector('#settings-mirror-up').click()");
+  await window.evaluate("document.querySelector('#settings-mirror-up').click()");
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#settings-mirror-up').disabled"), true);
+  assert.deepEqual(await mirrorValues(), ['http://localhost:5000', 'https://mirror.example', 'https://temporary.example']);
+  await window.evaluate("document.querySelector('#settings-mirror-down').click()");
+  await window.evaluate("document.querySelectorAll('[name=registry-mirror]')[2].click()");
+  await window.evaluate("document.querySelector('#settings-mirror-remove').click()");
+  await window.evaluate("document.querySelector('#settings-mirror-up').click()");
+  assert.deepEqual(await mirrorValues(), ['http://localhost:5000', 'https://mirror.example']);
   assert.match(fs.readFileSync(configFile, 'utf8'), /enabled: false/);
   await window.evaluate("document.querySelector('#settings-apply').click()");
   await waitFor(async () => await window.evaluate<boolean>("!!document.querySelector('.settings-content [role=status]')"), 'settings saved');
   const saved = fs.readFileSync(configFile, 'utf8');
   assert.match(saved, /enabled: true/);
   assert.match(saved, /debug: true/);
+  assert.match(saved, /registry-mirrors:/);
+  assert.match(saved, /https:\/\/mirror\.example/);
+  assert.match(saved, /http:\/\/localhost:5000/);
+  assert.deepEqual(parse(saved).docker['registry-mirrors'], ['http://localhost:5000', 'https://mirror.example']);
   assert.match(saved, /cpu: 1/);
   assert.match(saved, /1\.1\.1\.1/);
   assert.match(saved, /location: \/tmp\/shared/);
@@ -1259,6 +1355,18 @@ test('Electron applies Colima settings and preserves language and theme', {
   await waitFor(async () => (await again.evaluate("document.documentElement?.lang || ''")) === 'en-US', 'saved language');
   await waitFor(async () => await again.evaluate<boolean>("matchMedia('(prefers-color-scheme: dark)').matches"), 'saved theme');
   await again.evaluate("document.querySelector('#open-settings').click()");
+  await waitFor(async () => await again.evaluate<boolean>("document.querySelector('#settings-stop-on-quit')?.checked === true"), 'saved stop on quit setting');
+  await again.evaluate("document.querySelector('#settings-nav-engine').click()");
+  await waitFor(async () => await again.evaluate<number>("document.querySelectorAll('.settings-mirror-option').length") === 2, 'saved mirror list');
+  assert.deepEqual(await again.evaluate<string[]>("[...document.querySelectorAll('.settings-mirror-option span')].map(item => item.textContent)"),
+    ['http://localhost:5000', 'https://mirror.example']);
+  await again.evaluate("document.querySelector('[name=registry-mirror]').click()");
+  await again.evaluate("document.querySelector('#settings-mirror-remove').click()");
+  await again.evaluate("document.querySelector('#settings-mirror-remove').click()");
+  assert.equal(await again.evaluate<boolean>("document.querySelector('#settings-mirror-remove').disabled"), true);
+  await again.evaluate("document.querySelector('#settings-apply').click()");
+  await waitFor(() => parse(fs.readFileSync(configFile, 'utf8')).docker['registry-mirrors']?.length === 0, 'mirror list removed');
+  await waitFor(async () => (await again.evaluate<string>("document.querySelector('.settings-content [role=status]')?.textContent || ''")).includes('Settings saved'), 'mirror removal completed');
   if (process.platform === 'darwin' && process.arch === 'arm64') {
     await waitFor(async () => await again.evaluate<boolean>("!!document.querySelector('#settings-nav-ai')"), 'available model runner');
     await again.evaluate("document.querySelector('#settings-nav-ai').click()");
@@ -1290,6 +1398,232 @@ test('Electron applies Colima settings and preserves language and theme', {
   for (const id of ['engine', 'kubernetes', 'ai']) {
     assert.equal(await again.evaluate(`!!document.querySelector('#settings-nav-${id}')`), false, `${id} must not appear for an incompatible runtime`);
   }
+});
+
+test('Electron waits for all running Colima instances when quitting', {
+  skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
+  timeout: 60_000
+}, async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-quit-e2e-'));
+  const colimaHome = path.join(directory, 'colima');
+  const log = path.join(directory, 'commands.log');
+  fs.mkdirSync(colimaHome);
+  const environment: NodeJS.ProcessEnv = {
+    ...process.env, PATH: `${path.join(root, 'test', 'fixtures')}${path.delimiter}${process.env.PATH}`,
+    COLIMA_HOME: colimaHome, FAKE_COLIMA_LOG: log, FAKE_COLIMA_PROGRESS: 'stopping',
+    FAKE_COLIMA_DELAY: '1000', TEST_QUIT_ON_SIGUSR2: '1',
+    FAKE_COLIMA_LIST: '{"name":"default","status":"Running"}\n{"name":"dev","status":"Running"}\n{"name":"off","status":"Stopped"}\n'
+  };
+  delete environment.FAKE_COLIMA_ERROR;
+  const child = spawn(require('electron') as string, [path.join(root, 'test', 'fixtures', 'terminal-entry.cjs'),
+    `--user-data-dir=${path.join(directory, 'profile')}`, '--remote-debugging-port=0'], {
+    cwd: root, env: environment, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let output = '';
+  child.stdout.on('data', (data: Buffer) => { output += data.toString(); });
+  child.stderr.on('data', (data: Buffer) => { output += data.toString(); });
+  let socket: WebSocket | undefined;
+  t.after(async () => {
+    socket?.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await waitForExit(child);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const window = await connectToWindow(child, () => output);
+  socket = window.socket;
+  await waitFor(async () => await window.evaluate<boolean>("!!document.querySelector('#open-settings')"), 'settings button');
+  await window.evaluate("document.querySelector('#open-settings').click()");
+  await waitFor(async () => await window.evaluate<boolean>("!!document.querySelector('#settings-stop-on-quit')"), 'quit setting');
+  await window.evaluate("document.querySelector('#settings-stop-on-quit').click()");
+  await waitFor(() => fs.existsSync(path.join(directory, 'profile', 'desktop-preferences.json')), 'quit preference saved');
+  assert.ok(child.pid);
+  process.kill(child.pid, 'SIGUSR2');
+  await waitFor(() => {
+    if (!fs.existsSync(log)) return false;
+    return fs.readFileSync(log, 'utf8').includes('"stop"');
+  }, 'stop commands');
+  assert.equal(child.exitCode, null, 'application must wait for stop commands');
+  assert.deepEqual(await waitForExit(child), { code: 0, signal: null });
+  const commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(commands.filter((command) => command.args[0] === 'stop').map((command) => command.args[1]).sort(),
+    ['--profile=default', '--profile=dev']);
+});
+
+test('Electron initializes defaults without replacing existing mirror choices', {
+  skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
+  timeout: 60_000
+}, async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-default-mirrors-e2e-'));
+  const colimaHome = path.join(directory, 'colima');
+  const listFile = path.join(directory, 'list.jsonl');
+  const log = path.join(directory, 'commands.log');
+  const noMirrorHelp = path.join(directory, 'no-mirror-help');
+  const profiles = [
+    { name: 'default', status: 'Stopped', runtime: 'docker' },
+    { name: 'custom', status: 'Stopped', runtime: 'docker' },
+    { name: 'disabled', status: 'Stopped', runtime: 'docker' },
+    { name: 'containerd', status: 'Stopped', runtime: 'containerd' }
+  ];
+  const writeList = () => fs.writeFileSync(listFile, `${profiles.map((profile) => JSON.stringify(profile)).join('\n')}\n`);
+  const writeConfig = (profile: string, docker: string, runtime = 'docker') => {
+    const dir = path.join(colimaHome, profile);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'colima.yaml');
+    fs.writeFileSync(file, `cpu: 2\nmemory: 2\ndisk: 100\nruntime: ${runtime}\ndocker: ${docker}\n`);
+    return file;
+  };
+  const defaultsFile = writeConfig('default', '{debug: true}');
+  const customFile = writeConfig('custom', '{"registry-mirrors": ["https://custom.example"]}');
+  const disabledFile = writeConfig('disabled', '{"registry-mirrors": []}');
+  const containerdFile = writeConfig('containerd', '{}', 'containerd');
+  writeList();
+  const environment: NodeJS.ProcessEnv = {
+    ...process.env, COLIMA_HOME: colimaHome,
+    PATH: `${path.join(root, 'test', 'fixtures')}${path.delimiter}${process.env.PATH}`,
+    FAKE_COLIMA_LIST_FILE: listFile, FAKE_COLIMA_LOG: log, FAKE_COLIMA_NO_MIRROR_HELP_FILE: noMirrorHelp,
+    FAKE_COLIMA_CREATE_CONFIG: '1'
+  };
+  delete environment.FAKE_COLIMA_ERROR;
+  const child = spawn(require('electron') as string, [path.join(root, 'test', 'fixtures', 'terminal-entry.cjs'),
+    `--user-data-dir=${path.join(directory, 'profile')}`, '--remote-debugging-port=0'], {
+    cwd: root, env: environment, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let output = '';
+  child.stdout.on('data', (data: Buffer) => { output += data.toString(); });
+  child.stderr.on('data', (data: Buffer) => { output += data.toString(); });
+  let socket: WebSocket | undefined;
+  t.after(async () => {
+    socket?.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await waitForExit(child);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const window = await connectToWindow(child, () => output);
+  socket = window.socket;
+  await waitFor(async () => (await window.evaluate<string | undefined>("document.querySelector('#total-count')?.textContent")) === '4', 'initialized profiles');
+  assert.deepEqual(parse(fs.readFileSync(defaultsFile, 'utf8')).docker, { debug: true, 'registry-mirrors': [...defaultRegistryMirrors] });
+  assert.deepEqual(parse(fs.readFileSync(customFile, 'utf8')).docker['registry-mirrors'], ['https://custom.example']);
+  assert.deepEqual(parse(fs.readFileSync(disabledFile, 'utf8')).docker['registry-mirrors'], []);
+  assert.deepEqual(parse(fs.readFileSync(containerdFile, 'utf8')).docker, {});
+  await window.evaluate("document.querySelector('#open-settings').click()");
+  await window.evaluate("document.querySelector('#settings-nav-engine').click()");
+  await waitFor(async () => await window.evaluate<number>("document.querySelectorAll('.settings-mirror-option').length") === 3, 'default mirror list');
+  assert.deepEqual(await window.evaluate<string[]>("[...document.querySelectorAll('.settings-mirror-option span')].map(item => item.textContent)"), [...defaultRegistryMirrors]);
+  await window.evaluate("document.querySelector('#settings-close').click()");
+
+  const created = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'new-profile')");
+  assert.equal(created.error, undefined);
+  let commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(commands.find((entry) => entry.args[0] === 'start' && entry.args[1] === '--profile=new-profile')?.args,
+    ['start', '--profile=new-profile', ...defaultRegistryMirrors.map((mirror) => `--registry-mirror=${mirror}`)]);
+  fs.writeFileSync(noMirrorHelp, '');
+  const unsupported = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'old-colima')");
+  assert.equal(unsupported.error, undefined);
+  commands = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(commands.filter((entry) => entry.args[1] === '--profile=old-colima').map((entry) => entry.args), [
+    ['start', '--profile=old-colima'], ['stop', '--profile=old-colima'], ['start', '--profile=old-colima']
+  ]);
+  assert.deepEqual(parse(fs.readFileSync(path.join(colimaHome, 'old-colima', 'colima.yaml'), 'utf8')).docker['registry-mirrors'], [...defaultRegistryMirrors]);
+  fs.unlinkSync(noMirrorHelp);
+  const templateDir = path.join(colimaHome, '_templates');
+  fs.mkdirSync(templateDir);
+  fs.writeFileSync(path.join(templateDir, 'default.yaml'), 'runtime: docker\ndocker:\n  registry-mirrors: ["https://template.example"]\n');
+  const fromTemplate = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'template-profile')");
+  assert.equal(fromTemplate.error, undefined);
+  commands = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(commands.find((entry) => entry.args[0] === 'start' && entry.args[1] === '--profile=template-profile')?.args,
+    ['start', '--profile=template-profile']);
+
+  const externalFile = writeConfig('external', '{}');
+  profiles.push({ name: 'external', status: 'Stopped', runtime: 'docker' });
+  writeList();
+  await window.evaluate("window.desktop.snapshot()");
+  assert.deepEqual(parse(fs.readFileSync(externalFile, 'utf8')).docker['registry-mirrors'], [...defaultRegistryMirrors]);
+  assert.deepEqual(parse(fs.readFileSync(disabledFile, 'utf8')).docker['registry-mirrors'], []);
+});
+
+test('Electron pulls a manually entered image when Docker Hub search is unavailable', {
+  skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
+  timeout: 60_000
+}, async (t) => {
+  const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-manual-pull-'));
+  const socketDirectory = path.join(directory, '.colima', 'default');
+  fs.mkdirSync(socketDirectory, { recursive: true });
+  const imageId = `sha256:${'a'.repeat(64)}`;
+  const createdId = 'c'.repeat(64);
+  const pulls: string[] = [];
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url ?? '', 'http://localhost');
+    response.setHeader('Content-Type', 'application/json');
+    if (url.pathname.endsWith('/images/search')) {
+      response.writeHead(503);
+      response.end(JSON.stringify({ message: 'Docker Hub unavailable' }));
+    } else if (url.pathname.endsWith('/images/create')) {
+      pulls.push(`${url.searchParams.get('fromImage')}:${url.searchParams.get('tag')}`);
+      response.end('{"status":"Downloaded"}\n');
+    } else if (url.pathname.endsWith('/images/json') || url.pathname.endsWith('/containers/json')) {
+      response.end('[]');
+    } else if (url.pathname.includes('/images/') && url.pathname.endsWith('/json')) {
+      response.end(JSON.stringify({ Id: imageId }));
+    } else if (url.pathname.endsWith('/containers/create')) {
+      request.resume();
+      response.writeHead(201);
+      response.end(JSON.stringify({ Id: createdId }));
+    } else if (url.pathname.endsWith('/info')) {
+      response.end(JSON.stringify({ NCPU: 2, MemTotal: 1048576 }));
+    } else {
+      response.writeHead(404);
+      response.end(JSON.stringify({ message: `Unexpected request ${url.pathname}` }));
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(path.join(socketDirectory, 'docker.sock'), resolve);
+  });
+  const environment: NodeJS.ProcessEnv = {
+    ...process.env, HOME: directory, COLIMA_HOME: path.join(directory, '.colima'),
+    PATH: `${path.join(root, 'test', 'fixtures')}${path.delimiter}${process.env.PATH}`,
+    FAKE_COLIMA_LIST: '{"name":"default","status":"Running","cpus":2}\n'
+  };
+  delete environment.FAKE_COLIMA_ERROR;
+  const child = spawn(require('electron') as string, [path.join(root, 'test', 'fixtures', 'terminal-entry.cjs'),
+    `--user-data-dir=${path.join(directory, 'profile')}`, '--remote-debugging-port=0'], {
+    cwd: root, env: environment, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let output = '';
+  child.stdout.on('data', (data: Buffer) => { output += data.toString(); });
+  child.stderr.on('data', (data: Buffer) => { output += data.toString(); });
+  let socket: WebSocket | undefined;
+  t.after(async () => {
+    socket?.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await waitForExit(child);
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const window = await connectToWindow(child, () => output);
+  socket = window.socket;
+  await waitFor(async () => (await window.evaluate<string | undefined>("document.querySelector('#total-count')?.textContent")) === '1', 'instance list');
+  await changeLanguage(window, 'en-US');
+  await window.evaluate("document.querySelector('#nav-containers').click()");
+  await waitFor(async () => await window.evaluate<boolean>("!!document.querySelector('#create-container') && !document.querySelector('#create-container').disabled"), 'container page');
+  await window.evaluate("document.querySelector('#create-container').click()");
+  await window.evaluate("document.querySelectorAll('[name=image-source]')[1].click()");
+  const input = async (selector: string, value: string) => window.evaluate(`(() => {
+    const field = document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await input('#hub-search', 'nginx');
+  await window.evaluate("document.querySelector('#hub-search-button').click()");
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.create-error')?.textContent || ''")).includes('Docker Hub unavailable'), 'unavailable Hub search');
+  await window.evaluate("document.querySelector('#hub-manual').click()");
+  await input('#hub-manual-repository', 'library/nginx');
+  await input('#hub-manual-tag', 'offline');
+  await window.evaluate("document.querySelector('#create-start').click()");
+  await window.evaluate("document.querySelector('#create-container-submit').click()");
+  await waitFor(async () => !(await window.evaluate<boolean>("!!document.querySelector('#create-container-title')")), 'manual image pull and container creation');
+  assert.deepEqual(pulls, ['docker.io/library/nginx:offline']);
 });
 
 test('Electron keeps container creation focus outlines visible', {

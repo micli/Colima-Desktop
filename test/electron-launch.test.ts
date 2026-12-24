@@ -9,19 +9,119 @@ import test from 'node:test';
 const root = process.env.COLIMA_TEST_ROOT || path.resolve(__dirname, '../../..');
 const { prepareMacRuntime }: { prepareMacRuntime(cacheRoot: string, executable?: string): string } =
   require(path.join(root, 'scripts', 'launch-electron.cjs'));
-const { linuxDesktopEntry, packageOptions, writeLinuxDesktopEntry }: {
+const { linuxDesktopEntry, macSigningOptions, packageOptions, validatePlatform, writeLinuxDesktopEntry }: {
   linuxDesktopEntry(directory: string): string;
-  packageOptions(platform: string, output: string): { icon?: string; platform: string; ignore: RegExp[] };
+  macSigningOptions(environment: NodeJS.ProcessEnv): {
+    osxSign?: { identity: string; keychain?: string; continueOnError: boolean };
+    osxNotarize?: { keychainProfile: string; keychain?: string };
+  };
+  packageOptions(platform: string, output: string, environment?: NodeJS.ProcessEnv): {
+    icon?: string;
+    platform: string;
+    ignore: RegExp[];
+    osxSign?: { identity: string; continueOnError: boolean };
+    osxNotarize?: { keychainProfile: string };
+  };
+  validatePlatform(platform: string, host?: string): void;
   writeLinuxDesktopEntry(directory: string): void;
 } =
   require(path.join(root, 'scripts', 'package-app.cjs'));
+const { findRun, packageAll }: {
+  findRun(runs: { displayTitle: string; headSha: string; databaseId: number }[], requestId: string, commit: string): number | undefined;
+  packageAll(args: string[], run: (program: string, args: string[], capture?: boolean) => string, release: string): void;
+} = require(path.join(root, 'scripts', 'package-all.cjs'));
 
 test('packaging selects the native icon for each supported platform', () => {
-  assert.equal(packageOptions('darwin', '/tmp/output').icon, path.join(root, 'src', 'assets', 'icon-macos.icns'));
+  assert.equal(packageOptions('darwin', '/tmp/output', {}).icon, path.join(root, 'src', 'assets', 'icon-macos.icns'));
   assert.equal(packageOptions('win32', '/tmp/output').icon, path.join(root, 'src', 'assets', 'icon-windows.ico'));
   assert.equal(packageOptions('linux', '/tmp/output').icon, undefined);
   assert.equal(packageOptions('linux', '/tmp/output').ignore[0]?.test('/LICENSE'), false);
   assert.throws(() => packageOptions('freebsd', '/tmp/output'), /Unsupported packaging platform/);
+});
+
+test('packaging rejects a target that differs from the native host', () => {
+  assert.doesNotThrow(() => validatePlatform('darwin', 'darwin'));
+  assert.throws(() => validatePlatform('linux', 'darwin'), /requires a linux host/);
+  assert.throws(() => validatePlatform('other', 'darwin'), /Unsupported packaging platform/);
+});
+
+test('macOS release signing requires both a Developer ID identity and a notary profile', () => {
+  assert.deepEqual(macSigningOptions({}), {});
+  assert.throws(() => macSigningOptions({ COLIMA_MAC_SIGN_IDENTITY: '', COLIMA_MAC_NOTARY_PROFILE: '' }), /Set both/);
+  assert.throws(() => macSigningOptions({ COLIMA_MAC_SIGN_IDENTITY: 'Developer ID Application: Example (TEAM)' }), /Set both/);
+  assert.throws(() => macSigningOptions({ COLIMA_MAC_NOTARY_PROFILE: 'notary' }), /Set both/);
+  assert.throws(() => macSigningOptions({
+    COLIMA_MAC_SIGN_IDENTITY: 'Apple Development: Example (TEAM)', COLIMA_MAC_NOTARY_PROFILE: 'notary'
+  }), /Developer ID Application/);
+  const options = macSigningOptions({
+    COLIMA_MAC_SIGN_IDENTITY: 'Developer ID Application: Example (TEAM)',
+    COLIMA_MAC_NOTARY_PROFILE: 'notary',
+    COLIMA_MAC_KEYCHAIN: '/tmp/signing.keychain-db'
+  });
+  assert.equal(options.osxSign?.identity, 'Developer ID Application: Example (TEAM)');
+  assert.equal(options.osxSign?.continueOnError, false);
+  assert.equal(options.osxSign?.keychain, '/tmp/signing.keychain-db');
+  assert.deepEqual(options.osxNotarize, { keychainProfile: 'notary', keychain: '/tmp/signing.keychain-db' });
+  const packageConfig = packageOptions('darwin', '/tmp/output', {
+    COLIMA_MAC_SIGN_IDENTITY: 'Developer ID Application: Example (TEAM)', COLIMA_MAC_NOTARY_PROFILE: 'notary'
+  });
+  assert.equal(packageConfig.osxSign?.identity, 'Developer ID Application: Example (TEAM)');
+  assert.equal(packageConfig.osxSign?.continueOnError, false);
+  assert.equal(packageConfig.osxNotarize?.keychainProfile, 'notary');
+});
+
+test('all-platform packaging selects only the requested workflow and commit', () => {
+  const runs = [
+    { displayTitle: 'Package another-request', headSha: 'abc', databaseId: 1 },
+    { displayTitle: 'Package this-request', headSha: 'abc', databaseId: 2 }
+  ];
+  assert.equal(findRun(runs, 'this-request', 'abc'), 2);
+  assert.equal(findRun(runs, 'missing', 'abc'), undefined);
+  assert.throws(() => findRun(runs, 'this-request', 'different'), /different commit/);
+  assert.throws(() => findRun([...runs, runs[1]!], 'this-request', 'abc'), /Multiple workflows/);
+});
+
+test('all-platform packaging dispatches, waits for, and downloads the matching run', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-package-all-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const calls: string[][] = [];
+  let requestId = '';
+  const run = (program: string, args: string[]): string => {
+    calls.push([program, ...args]);
+    if (program === 'git' && args[0] === 'status') return '';
+    if (program === 'git' && args[0] === 'branch') return 'feature/test\n';
+    if (program === 'git' && args[0] === 'rev-parse') return 'abc\n';
+    if (program === 'gh' && args[0] === 'api') return 'abc\n';
+    if (program === 'gh' && args[0] === 'workflow') {
+      requestId = args.find((arg) => arg.startsWith('request_id='))!.slice('request_id='.length);
+      assert.ok(args.includes('sign_macos=true'));
+      return '';
+    }
+    if (program === 'gh' && args[0] === 'run' && args[1] === 'list') {
+      return JSON.stringify([{ displayTitle: `Package ${requestId}`, headSha: 'abc', databaseId: 123 }]);
+    }
+    if (program === 'gh' && args[0] === 'run' && ['watch', 'download'].includes(args[1]!)) return '';
+    throw new Error(`Unexpected command: ${program} ${args.join(' ')}`);
+  };
+  packageAll(['--sign-macos'], run, directory);
+  assert.ok(calls.some((call) => call.includes('repos/{owner}/{repo}/commits/feature%2Ftest')));
+  assert.ok(calls.some((call) => call.join(' ') === 'gh run watch 123 --exit-status'));
+  assert.ok(calls.some((call) => call.join(' ') === `gh run download 123 --dir ${path.join(directory, 'github-123')}`));
+});
+
+test('all-platform packaging stops before dispatching uncommitted or unpushed changes', () => {
+  assert.throws(() => packageAll([], () => ' M file\n', '/unused'), /local changes/);
+  const calls: string[][] = [];
+  const run = (program: string, args: string[]): string => {
+    calls.push([program, ...args]);
+    if (args[0] === 'status') return '';
+    if (args[0] === 'branch') return 'main';
+    if (args[0] === 'rev-parse') return 'local';
+    if (args[0] === 'api') return 'remote';
+    throw new Error('The workflow must not be dispatched');
+  };
+  assert.throws(() => packageAll([], run, '/unused'), /Push branch main/);
+  assert.ok(!calls.some((call) => call[1] === 'workflow'));
 });
 
 test('Windows icon contains usable multi-resolution images', () => {

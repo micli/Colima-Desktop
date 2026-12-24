@@ -1,0 +1,130 @@
+name: Package desktop apps
+run-name: Package ${{ inputs.request_id || github.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Identifier used by the package-all command
+        required: false
+        type: string
+      sign_macos:
+        description: Sign and notarize the macOS app with configured secrets
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos
+            runner: macos-15
+            arch: arm64
+          - target: macos
+            runner: macos-15-intel
+            arch: x64
+          - target: linux
+            runner: ubuntu-24.04
+            arch: x64
+          - target: linux
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - target: windows
+            runner: windows-2022
+            arch: x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Configure macOS signing
+        if: ${{ runner.os == 'macOS' && inputs.sign_macos }}
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$MACOS_CERTIFICATE" || -z "$MACOS_CERTIFICATE_PASSWORD" || -z "$MACOS_SIGNING_IDENTITY" || -z "$APPLE_ID" || -z "$APPLE_TEAM_ID" || -z "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+            echo "All macOS signing and notarization secrets must be configured." >&2
+            exit 1
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/colima-signing.keychain-db"
+          CERTIFICATE_PATH="$RUNNER_TEMP/colima-signing.p12"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$CERTIFICATE_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERTIFICATE_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -k "$KEYCHAIN_PATH" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+          xcrun notarytool store-credentials ColimaDesktopCI --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --keychain "$KEYCHAIN_PATH"
+          echo "COLIMA_MAC_SIGN_IDENTITY=$MACOS_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+          echo "COLIMA_MAC_NOTARY_PROFILE=ColimaDesktopCI" >> "$GITHUB_ENV"
+          echo "COLIMA_MAC_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+      - name: Build and package
+        id: package
+        run: npm run package:${{ matrix.target }}
+      - name: Archive package
+        id: archive
+        shell: pwsh
+        env:
+          PACKAGE_DIRECTORY: ${{ steps.package.outputs.directory }}
+          PACKAGE_TARGET: ${{ matrix.target }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = $env:PACKAGE_DIRECTORY
+          if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+            throw 'The packaged application directory is missing.'
+          }
+          $arch = node -p process.arch
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to determine the package architecture.' }
+          if ($arch -ne $env:PACKAGE_ARCH) {
+            throw "Expected architecture $($env:PACKAGE_ARCH), got $arch."
+          }
+          $archiveDirectory = Join-Path $env:GITHUB_WORKSPACE 'release/artifacts'
+          New-Item -ItemType Directory -Force -Path $archiveDirectory | Out-Null
+          if ($env:PACKAGE_TARGET -eq 'macos') {
+            $archive = Join-Path $archiveDirectory "ColimaDesktop-macos-$arch.zip"
+            & /usr/bin/ditto -c -k --sequesterRsrc --keepParent (Join-Path $directory 'Colima Desktop.app') $archive
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to archive the macOS app.' }
+          } elseif ($env:PACKAGE_TARGET -eq 'linux') {
+            $archive = Join-Path $archiveDirectory "ColimaDesktop-linux-$arch.tar.gz"
+            & tar -C (Split-Path -Parent $directory) -czf $archive (Split-Path -Leaf $directory)
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to archive the Linux app.' }
+          } else {
+            $archive = Join-Path $archiveDirectory "ColimaDesktop-windows-$arch.zip"
+            Compress-Archive -LiteralPath $directory -DestinationPath $archive
+          }
+          "archive=$archive" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ColimaDesktop-${{ matrix.target }}-${{ matrix.arch }}
+          path: ${{ steps.archive.outputs.archive }}
+          if-no-files-found: error
+      - name: Remove signing credentials
+        if: ${{ always() && runner.os == 'macOS' && inputs.sign_macos }}
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/colima-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/colima-signing.keychain-db"
+          fi
+          rm -f "$RUNNER_TEMP/colima-signing.p12"

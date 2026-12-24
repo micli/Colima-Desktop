@@ -21,6 +21,7 @@ Built with electron-vite, Electron, React, and TypeScript, it manages local Coli
 
 * [User guide](docs/usage.md)
 * [Architecture and design](docs/design.md)
+* [Build and packaging guide](docs/packaging.md)
 
 ## Quick start
 
@@ -230,6 +231,8 @@ The following structure excludes dependencies, build output, and files inside th
 ├── docs
 │   ├── design.md
 │   ├── design.zh-CN.md
+│   ├── packaging.md
+│   ├── packaging.zh-CN.md
 │   ├── usage.md
 │   └── usage.zh-CN.md
 ├── electron.vite.config.ts
@@ -317,6 +320,7 @@ The following structure excludes dependencies, build output, and files inside th
 │       └── terminal-entry.cjs
 ├── scripts
 │   ├── launch-electron.cjs
+│   ├── package-all.cjs
 │   └── package-app.cjs
 └── vendor
     └── colima
@@ -341,6 +345,8 @@ The interface supports Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW
 On first launch, it selects a language from the system locale and falls back to English for unsupported languages.
 Use the settings button at the top right to change the language and light, dark, or system appearance. Changes take effect immediately and persist locally.
 Packaged macOS applications can also enable launch at login.
+In General, you can also enable stopping all running Colima instances when quitting the application. This option is off by default.
+Closing a window does not quit the application. If an operation is in progress or an instance cannot be stopped, the application stays open and reports the error.
 
 Settings provide CPU, memory, disk, file mounts, DNS, Docker daemon configuration, and Kubernetes options for the selected instance.
 Start the instance once to generate its configuration file. Docker engine and Kubernetes settings appear only when supported by the selected runtime.
@@ -351,6 +357,14 @@ Docker daemon configuration is a JSON object and replaces the entire Docker conf
 The log-rotation example is illustrative and is not applied automatically. Default logging changes affect only containers created afterward without their own logging configuration.
 The app validates JSON syntax only; invalid configuration options may still prevent Docker from starting.
 The settings page links to the [Docker daemon configuration documentation](https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file).
+In Docker Engine, use Add to enter HTTP or HTTPS Docker Hub mirror URLs in a dialog, then select entries to remove or reorder them before applying the changes.
+The list configures `registry-mirrors` for the selected instance and takes precedence over simultaneous edits to that field in the JSON editor.
+Docker profiles without a mirror setting are automatically configured with `https://docker.xuanyuan.me`, `https://docker.1ms.run`, and `https://docker.m.daocloud.io`.
+Existing mirror settings and explicit empty lists are preserved. Clear the list and apply to disable the defaults.
+New profiles respect any mirror settings or non-Docker runtime in the Colima template. Older Colima versions require an automatic stop and start after initial creation to apply the defaults.
+These mirrors are operated by third parties that can observe the requesting IP address and image names; use only providers you trust.
+Stop and start the instance to apply it. Docker handles mirror selection and fallback; mirrors do not replace Docker Hub search or sign-in.
+When creating a container, choose manual Docker Hub image entry to pull a known repository and tag without searching Docker Hub or loading its tag list.
 
 File mounts use a JSON array: `null` means no mounts, while an empty array means a writable mount of the user home directory.
 If another program modifies the configuration during editing, reload it before applying changes.
@@ -390,19 +404,30 @@ npm run build
 On macOS, `npm start` and `npm run dev` use a dedicated Electron app shell with a native icon to avoid displaying the default icon during startup and exit.
 The first launch creates a cache in `.cache/electron-runtime` without modifying the original Electron installation. You can delete the cache after closing the app; it will be recreated on the next launch.
 
-### Local packaging
+### Packaging
 
-Run on the target operating system:
+Install Node.js 22.12 or later and run `npm ci` on the target operating system.
+To build and package for that system, use:
 
 ```bash
 npm run package
 ```
 
-The app is generated in a new build directory under `release/` without overwriting earlier builds.
-The macOS app uses an ad hoc local signature and is not notarized by Apple, so it is not suitable for direct distribution.
-The Linux build includes a PNG icon and `io.github.micli.colimadesktop.desktop`; copy the desktop entry to `~/.local/share/applications/` to register it.
-The entry contains an absolute path from packaging time; update it or repackage after moving the app.
-The Windows build embeds an ICO icon, but Colima installation and the Docker Socket backend do not currently support Windows.
+You can instead use `npm run package:macos`, `npm run package:linux`, or `npm run package:windows`.
+Each command must run on its named operating system and builds for the architecture of the installed Node.js.
+Packages are placed in new directories under `release/`, without overwriting earlier builds.
+
+The all-platform command uses GitHub Actions to build and download macOS and Linux packages
+for arm64 and x64, and a Windows x64 package:
+
+```bash
+npm run package:all
+```
+
+The default macOS build uses an ad hoc signature and is not notarized. Windows builds are unsigned,
+and Colima installation and the Docker Socket backend do not currently support Windows.
+See the [build and packaging guide](docs/packaging.md) for signing, notarization, GitHub Actions setup,
+and Linux desktop entry instructions.
 
 Run tests with:
 

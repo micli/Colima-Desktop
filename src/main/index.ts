@@ -15,11 +15,14 @@ import { createHubService } from './services/hubService';
 import { createHubLoginService } from './services/hubLoginService';
 import hubCredentialHelperPath from './services/hubCredentialHelper.cjs?asset';
 import { createBuildService } from './services/buildService';
-import { configDirectory, createSettingsService } from './services/settingsService';
+import { configDirectory, createSettingsService, newProfileUsesDefaultMirrors } from './services/settingsService';
+import { createDesktopPreferences } from './services/desktopPreferences';
+import { createQuitHandler } from './services/quitHandler';
 import { createTerminalService } from './services/terminalService';
 import { createContainerLogService } from './services/containerLogService';
 import { errorDetail } from '../errors';
 import { usableProfileName } from '../colimaProfiles';
+import { defaultRegistryMirrors } from '../registryMirrors';
 import { ContainerCreationError } from '../containerCreation';
 import { resolveLocale, translate } from '../i18n';
 import { menuTemplate } from '../menu';
@@ -30,6 +33,7 @@ import type { ColimaAction, ColimaGuide, ColimaOperation, ColimaResult } from '.
 
 const colimaDirectory = path.join(app.getPath('userData'), 'bin');
 const colima = createColima({ managedExecutable: path.join(colimaDirectory, 'colima') });
+const desktopPreferences = createDesktopPreferences(app.getPath('userData'));
 const installer = createColimaInstaller({ directory: colimaDirectory, request: (url, init) => net.fetch(url, init) });
 let activeProfile = 'default';
 let activeSocket = defaultDockerSocket;
@@ -64,6 +68,64 @@ let tray: Tray | null = null;
 let trayState: TrayState = { kind: 'loading' };
 let trayRequest = 0;
 let trayTimer: NodeJS.Timeout | undefined;
+let mirrorsReady: Promise<void> = Promise.resolve();
+let mirrorQueue: Promise<void> = Promise.resolve();
+const reportedMirrorErrors = new Map<string, string>();
+
+function initializeProfileMirrors(profile: string): Promise<'missing' | 'unchanged' | 'configured'> {
+  const pending = mirrorQueue.then(() => createSettingsService({ profile }).initializeDefaultMirrors());
+  mirrorQueue = pending.then(() => undefined, () => undefined);
+  return pending;
+}
+
+async function initializeListedMirrors(names: string[]): Promise<void> {
+  const failures: string[] = [];
+  for (const profile of new Set(['default', ...names.filter(usableProfileName)])) {
+    try {
+      await initializeProfileMirrors(profile);
+      reportedMirrorErrors.delete(profile);
+    } catch (error) {
+      const detail = errorDetail(error);
+      if (reportedMirrorErrors.get(profile) !== detail) failures.push(`${profile}: ${detail}`);
+      reportedMirrorErrors.set(profile, detail);
+    }
+  }
+  if (failures.length) {
+    const detail = failures.join('\n');
+    console.error('Unable to configure default registry mirrors:', detail);
+    dialog.showErrorBox('Colima Desktop', translate(locale, 'errorDefaultMirrors', { detail }));
+  }
+}
+
+async function initializeExistingMirrors(): Promise<void> {
+  let names: string[] = [];
+  try {
+    names = (await colima.snapshot()).instances.map((instance) => instance.name);
+  } catch (error) {
+    if (!(error instanceof ColimaError && error.key === 'errorMissing')) {
+      console.error('Unable to list Colima instances for mirror initialization:', error);
+    }
+  }
+  await initializeListedMirrors(names);
+}
+
+const quitHandler = createQuitHandler({
+  enabled: () => desktopPreferences.getStopOnQuit(),
+  busy: () => actionInProgress,
+  busyError: () => new ColimaError('errorBusy'),
+  setBusy: (value) => {
+    actionInProgress = value;
+    updateTray();
+  },
+  stopAll: () => colima.stopAll(),
+  showError: (error) => {
+    console.error('Unable to stop Colima instances on quit:', error);
+    const detail = error instanceof ColimaError
+      ? translate(locale, error.key, error.parameters) : errorDetail(error);
+    dialog.showErrorBox('Colima Desktop', translate(locale, 'errorStopOnQuit', { detail }));
+  },
+  quit: () => app.quit()
+});
 
 function openWindow(section?: 'settings' | 'about'): void {
   showOrCreateWindow(BrowserWindow, createWindow);
@@ -92,7 +154,9 @@ function updateTray(): void {
 async function refreshTray(): Promise<void> {
   const request = ++trayRequest;
   try {
+    await mirrorsReady;
     const snapshot = await colima.snapshot();
+    await initializeListedMirrors(snapshot.instances.map((instance) => instance.name));
     if (request === trayRequest) trayState = { kind: 'ready', snapshot };
   } catch (error) {
     if (request === trayRequest) {
@@ -112,6 +176,7 @@ async function performColima(action: unknown, profile: unknown): Promise<void> {
   ++trayRequest;
   updateTray();
   try {
+    await mirrorsReady;
     if (validated.action === 'create' || validated.action === 'delete') {
       const instance = (await colima.snapshot()).instances.find((item) => item.name === validated.profile);
       if (validated.action === 'create' && instance) throw new ColimaError('errorProfileExists');
@@ -120,10 +185,39 @@ async function performColima(action: unknown, profile: unknown): Promise<void> {
         throw new ColimaError('errorProfileMustStop');
       }
     }
-    await colima.perform(validated.action, validated.profile, (detail) => {
+    let mirrors: readonly string[] = [];
+    let configureAfterStart = false;
+    if (validated.action === 'start' || validated.action === 'create') {
+      if (!usableProfileName(validated.profile)) throw new ColimaError('errorInvalidProfile');
+      try {
+        const status = await initializeProfileMirrors(validated.profile);
+        if (status === 'missing' && await newProfileUsesDefaultMirrors()) {
+          if (await colima.supportsRegistryMirrors()) mirrors = defaultRegistryMirrors;
+          else configureAfterStart = true;
+        }
+      } catch (error) {
+        if (error instanceof ColimaError) throw error;
+        throw new ColimaError('errorDefaultMirrors', { detail: errorDetail(error) });
+      }
+    }
+    const progress = (detail: string) => {
       colimaOperation = { ...validated, detail };
       broadcastColimaOperation();
-    });
+    };
+    await colima.perform(validated.action, validated.profile, progress, mirrors);
+    if (configureAfterStart) {
+      try {
+        const status = await initializeProfileMirrors(validated.profile);
+        if (status === 'missing') throw new Error('Colima did not save the instance configuration');
+        if (status === 'configured') {
+          await colima.perform('stop', validated.profile, progress);
+          await colima.perform('start', validated.profile, progress);
+        }
+      } catch (error) {
+        const detail = error instanceof ColimaError ? translate(locale, error.key, error.parameters) : errorDetail(error);
+        throw new ColimaError('errorDefaultMirrorsAfterStart', { detail });
+      }
+    }
   } finally {
     actionInProgress = false;
     colimaOperation = null;
@@ -304,7 +398,12 @@ if (lockError !== null) {
   ipcMain.handle('logs:close', (event, id: unknown) =>
     logRequest(event, (owner) => containerLogs.close(owner, id))
   );
-  ipcMain.handle('colima:snapshot', () => respond(() => colima.snapshot()));
+  ipcMain.handle('colima:snapshot', () => respond(async () => {
+    await mirrorsReady;
+    const snapshot = await colima.snapshot();
+    await initializeListedMirrors(snapshot.instances.map((instance) => instance.name));
+    return snapshot;
+  }));
   ipcMain.handle('colima:components', () => respond(() => colima.components()));
   ipcMain.handle('colima:operation', () => colimaOperation);
   ipcMain.handle('colima:perform', (_event, action: unknown, profile: unknown) => respond(() => performColima(action, profile)));
@@ -314,6 +413,7 @@ if (lockError !== null) {
     actionInProgress = true;
     updateTray();
     try {
+      await mirrorsReady;
       if (profile !== 'default' && !(await colima.snapshot()).instances.some((item) => item.name === profile)) {
         throw new ColimaError('errorProfileMissing');
       }
@@ -322,6 +422,11 @@ if (lockError !== null) {
       const nextDocker = createDockerService(socketPath);
       const nextVolumes = createVolumeService(socketPath);
       const nextSettings = createSettingsService({ profile });
+      try {
+        await initializeProfileMirrors(profile);
+      } catch (error) {
+        throw new ColimaError('errorDefaultMirrors', { detail: errorDetail(error) });
+      }
       activeProfile = profile;
       activeSocket = socketPath;
       docker = nextDocker;
@@ -590,6 +695,8 @@ if (lockError !== null) {
   }));
   ipcMain.handle('colima:get-settings', () => respond(async () => {
     try {
+      await mirrorsReady;
+      await initializeProfileMirrors(activeProfile);
       return await settings.load();
     } catch (error) {
       throw new ColimaError('errorSettings', { detail: errorDetail(error) });
@@ -677,6 +784,11 @@ if (lockError !== null) {
     if (actual !== enabled) throw new Error('The system did not apply the login startup setting');
     return actual;
   }));
+  ipcMain.handle('app:get-stop-on-quit', () => respond(async () => desktopPreferences.getStopOnQuit()));
+  ipcMain.handle('app:set-stop-on-quit', (_event, enabled: unknown) => respond(async () => {
+    if (quitHandler.isStopping()) throw new ColimaError('errorBusy');
+    return desktopPreferences.setStopOnQuit(enabled);
+  }));
   ipcMain.handle('app:set-theme', (_event, theme: unknown) => {
     if (theme !== 'system' && theme !== 'light' && theme !== 'dark') throw new Error('Invalid theme');
     nativeTheme.themeSource = theme;
@@ -688,6 +800,7 @@ if (lockError !== null) {
 
   app.whenReady().then(() => {
     setMenu(app.getLocale());
+    mirrorsReady = initializeExistingMirrors();
     try {
       const image = nativeImage.createFromPath(trayIconPath).resize({ width: 22, height: 22 });
       if (image.isEmpty()) throw new Error(`Unable to load tray icon: ${trayIconPath}`);
@@ -704,7 +817,8 @@ if (lockError !== null) {
     app.on('activate', () => showOrCreateWindow(BrowserWindow, createWindow));
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
+    if (quitHandler.handle(event)) return;
     if (trayTimer) clearInterval(trayTimer);
   });
 

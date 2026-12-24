@@ -102,6 +102,8 @@ const desktop: DesktopBridge = {
   saveColimaSettings: (revision, changes) => invoke<ColimaResult<ColimaSettings>>('colima:save-settings', revision, changes),
   getLoginAtStartup: () => invoke<ColimaResult<boolean | null>>('app:get-login-at-startup'),
   setLoginAtStartup: (enabled) => invoke<ColimaResult<boolean>>('app:set-login-at-startup', enabled),
+  getStopOnQuit: () => invoke<ColimaResult<boolean>>('app:get-stop-on-quit'),
+  setStopOnQuit: (enabled) => invoke<ColimaResult<boolean>>('app:set-stop-on-quit', enabled),
   setLocale: (locale) => invoke<void>('app:set-locale', locale),
   setTheme: (theme) => invoke<void>('app:set-theme', theme),
   onOpenSettings,

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useEffect, useRef, useState } from 'react';
-import { containerCreateCommand, ContainerCreationError, validateContainerCreate, validateContainerEnvironment, validateHubQuery } from '../../containerCreation';
+import { containerCreateCommand, ContainerCreationError, validHubRepository, validImageTag, validateContainerCreate, validateContainerEnvironment, validateHubQuery } from '../../containerCreation';
 import { mergeHubTags } from '../../hubTags';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
 import type { ColimaResult, ContainerCreateRequest, ContainerCreateResult, ContainerCreateStage, DesktopBridge, HubImage, HubTag, ImageSummary, LocalizedMessage } from '../../types';
@@ -49,6 +49,9 @@ function portBinding(port: PortRow): ContainerCreateRequest['ports'][number] {
 export function CreateContainer({ t, bridge, busy, socketPath, create, onClose, onCreated }: Props) {
   const [activeTab, setActiveTab] = useState<CreateTab>('image');
   const [source, setSource] = useState<'local' | 'hub'>('local');
+  const [manualHub, setManualHub] = useState(false);
+  const [manualRepository, setManualRepository] = useState('');
+  const [manualTag, setManualTag] = useState('latest');
   const [images, setImages] = useState<ImageSummary[] | null>(null);
   const [imageIndex, setImageIndex] = useState('');
   const [imageError, setImageError] = useState<LocalizedMessage | null>(null);
@@ -186,6 +189,7 @@ export function CreateContainer({ t, bridge, busy, socketPath, create, onClose, 
 
   const availableTag = !!selectedHub && tagState?.repository === selectedHub.name &&
     (tag === 'latest' ? tagState.latestAvailable : tagState.tags.some((item) => item.name === tag));
+  const validManualImage = validHubRepository(manualRepository.trim()) && validImageTag(manualTag.trim());
   const nextTagPage = tagState?.nextPage;
 
   function openEntry(next: ContainerEntry, trigger: HTMLElement) {
@@ -232,11 +236,13 @@ export function CreateContainer({ t, bridge, busy, socketPath, create, onClose, 
   }
 
   function createRequest(): ContainerCreateRequest {
-    if (source === 'hub' && (!availableTag || loadingTags)) throw new ContainerCreationError('invalidCreateImage');
+    if (source === 'hub' && (manualHub ? !validManualImage : !availableTag || loadingTags)) throw new ContainerCreationError('invalidCreateImage');
     const selectedLocal = imageIndex === '' ? undefined : images?.[Number(imageIndex)];
     const image = source === 'local' && selectedLocal
       ? { source: 'local' as const, id: selectedLocal.id }
-      : source === 'hub' && selectedHub
+      : source === 'hub' && manualHub
+        ? { source: 'hub' as const, repository: manualRepository.trim(), tag: manualTag.trim() }
+        : source === 'hub' && selectedHub
         ? { source: 'hub' as const, repository: selectedHub.name, tag: tag.trim() }
         : null;
     return validateContainerCreate({
@@ -338,6 +344,12 @@ export function CreateContainer({ t, bridge, busy, socketPath, create, onClose, 
             {imageError && <div className="create-error" role="alert">{t(imageError.key, imageError.parameters)}
               <button type="button" className="text-button" onClick={() => void loadImages()}>{t('refreshImages')}</button></div>}
           </> : <>
+            <label className="create-checkbox"><input id="hub-manual" type="checkbox" checked={manualHub} onChange={(event) => setManualHub(event.currentTarget.checked)} />{t('hubManual')}</label>
+            {manualHub ? <>
+              <small>{t('hubManualHint')}</small>
+              <label className="create-label">{t('hubManualRepository')}<input id="hub-manual-repository" value={manualRepository} onChange={(event) => setManualRepository(event.currentTarget.value)} /></label>
+              <label className="create-label">{t('hubTag')}<input id="hub-manual-tag" value={manualTag} onChange={(event) => setManualTag(event.currentTarget.value)} /></label>
+            </> : <>
             <div className="create-search">
               <label className="create-label">{t('hubSearch')}<input id="hub-search" type="search" value={query} disabled={searching} placeholder={t('hubSearchPlaceholder')}
                 onChange={(event) => { setQuery(event.currentTarget.value); clearHubTags(); setSelectedHub(null); setResults(null); }}
@@ -373,6 +385,7 @@ export function CreateContainer({ t, bridge, busy, socketPath, create, onClose, 
             {tagError && <div className="create-error" role="alert">{t(tagError.key, tagError.parameters)}
               {selectedHub && failedTagPage !== null && <button type="button" className="text-button" onClick={() => void loadHubTags(selectedHub.name, failedTagPage, tagRequest.current)}>{t('hubTagsRetry')}</button>}
             </div>}
+            </>}
           </>}
           <label className="create-label">{t('containerNameOptional')}<input id="create-container-name" value={name} maxLength={128}
             pattern={'[a-zA-Z0-9][a-zA-Z0-9_.\\-]*'} onChange={(event) => setName(event.currentTarget.value)} /></label>
@@ -463,7 +476,7 @@ export function CreateContainer({ t, bridge, busy, socketPath, create, onClose, 
         {error && <div className="create-error" role="alert">{t(error.key, error.parameters)}</div>}
         <div className="dialog-actions">
           <button type="button" className="button" disabled={disabled} onClick={close}>{t('cancel')}</button>
-          <button id="create-container-submit" type="submit" className="button button-primary" disabled={disabled || (source === 'local' ? imageIndex === '' : !availableTag || searching || loadingTags)}>{t('createContainer')}</button>
+          <button id="create-container-submit" type="submit" className="button button-primary" disabled={disabled || (source === 'local' ? imageIndex === '' : manualHub ? !validManualImage : !availableTag || searching || loadingTags)}>{t('createContainer')}</button>
         </div>
       </form>
     </div>

@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { isMap, parseDocument } from 'yaml';
+import { defaultRegistryMirrors, registryMirrorLimit, validRegistryMirror } from '../../registryMirrors';
 import type { ColimaSettings, ColimaSettingsChanges } from '../../types';
 
 function missing(error: unknown): boolean {
@@ -41,6 +42,28 @@ function jsonObject(value: string, name: string): Record<string, unknown> {
   return record(parsed, name);
 }
 
+export async function newProfileUsesDefaultMirrors(options: {
+  home?: string;
+  environment?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+} = {}): Promise<boolean> {
+  const directory = await configDirectory(options.home ?? os.homedir(), options.environment ?? process.env, options.platform ?? process.platform);
+  let text: string;
+  try {
+    text = await fs.readFile(path.join(directory, '_templates', 'default.yaml'), 'utf8');
+  } catch (error) {
+    if (missing(error)) return true;
+    throw error;
+  }
+  const document = parseDocument(text, { uniqueKeys: true });
+  if (document.errors.length) throw document.errors[0];
+  if (!isMap(document.contents)) throw new Error('Colima template must be a YAML mapping');
+  const data = record(document.toJS({ maxAliasCount: 100 }), 'Colima template');
+  if (data.runtime != null && data.runtime !== 'docker') return false;
+  const docker = data.docker == null ? {} : record(data.docker, 'Docker');
+  return !Object.hasOwn(docker, 'registry-mirrors');
+}
+
 function parseMounts(value: string): unknown[] | null {
   const parsed: unknown = JSON.parse(value);
   if (parsed === null) return null;
@@ -73,6 +96,7 @@ function parseConfig(text: string, revision: number, platform: NodeJS.Platform, 
   const kubernetes = data.kubernetes == null ? {} : record(data.kubernetes, 'Kubernetes');
   const network = data.network == null ? {} : record(data.network, 'network');
   const docker = data.docker == null ? {} : record(data.docker, 'Docker');
+  const mirrors: unknown = docker['registry-mirrors'];
   if (kubernetes.enabled !== undefined && typeof kubernetes.enabled !== 'boolean') throw new Error('Invalid Kubernetes setting');
   if (network.dns != null && (!Array.isArray(network.dns) ||
       !network.dns.every((entry: unknown) => typeof entry === 'string' && isIP(entry)))) throw new Error('Invalid DNS configuration');
@@ -88,6 +112,8 @@ function parseConfig(text: string, revision: number, platform: NodeJS.Platform, 
     disk: data.disk,
     kubernetes: kubernetes.enabled === true,
     docker: JSON.stringify(docker, null, 2),
+    registryMirrors: mirrors == null ? [] : Array.isArray(mirrors) && mirrors.every((item: unknown) => typeof item === 'string')
+      ? mirrors : null,
     mounts: JSON.stringify(data.mounts ?? null, null, 2),
     dns: network.dns == null ? [] : network.dns,
     hostCpus: os.availableParallelism(),
@@ -97,7 +123,7 @@ function parseConfig(text: string, revision: number, platform: NodeJS.Platform, 
 
 function validateChanges(value: unknown, current: ColimaSettings, minimumDisk: number): ColimaSettingsChanges {
   const changes = record(value, 'settings');
-  const allowed = new Set(['cpu', 'memory', 'disk', 'kubernetes', 'docker', 'mounts', 'dns', 'modelRunner']);
+  const allowed = new Set(['cpu', 'memory', 'disk', 'kubernetes', 'docker', 'registryMirrors', 'mounts', 'dns', 'modelRunner']);
   if (!Object.keys(changes).length || Object.keys(changes).some((key) => !allowed.has(key))) throw new Error('Invalid settings changes');
   if ('cpu' in changes && (typeof changes.cpu !== 'number' || !Number.isInteger(changes.cpu) ||
       changes.cpu < 1 || changes.cpu > Math.max(current.hostCpus, current.cpu))) throw new Error('Invalid CPU count');
@@ -113,6 +139,11 @@ function validateChanges(value: unknown, current: ColimaSettings, minimumDisk: n
     if (current.runtime !== 'docker') throw new Error('The default instance does not use the Docker runtime');
     if (typeof changes.docker !== 'string' || changes.docker.length > 1024 * 1024) throw new Error('Invalid Docker configuration');
     jsonObject(changes.docker, 'Docker');
+  }
+  if ('registryMirrors' in changes) {
+    if (current.runtime !== 'docker') throw new Error('The selected instance does not use the Docker runtime');
+    if (!Array.isArray(changes.registryMirrors) || changes.registryMirrors.length > registryMirrorLimit ||
+        !changes.registryMirrors.every(validRegistryMirror)) throw new Error('Invalid registry mirror URL');
   }
   if ('mounts' in changes) {
     if (typeof changes.mounts !== 'string' || changes.mounts.length > 1024 * 1024) throw new Error('Invalid mounts configuration');
@@ -175,7 +206,16 @@ export function createSettingsService(options: {
       if (document.get('kubernetes') == null) document.set('kubernetes', {});
       document.setIn(['kubernetes', 'enabled'], changes.kubernetes);
     }
-    if (changes.docker !== undefined) document.set('docker', jsonObject(changes.docker, 'Docker'));
+    if (changes.docker !== undefined) {
+      const docker = jsonObject(changes.docker, 'Docker');
+      if (changes.registryMirrors !== undefined) docker['registry-mirrors'] = changes.registryMirrors;
+      document.set('docker', docker);
+    } else if (changes.registryMirrors !== undefined) {
+      if (!isMap(document.get('docker', true))) {
+        document.set('docker', document.createNode(jsonObject(previous.settings.docker, 'Docker')));
+      }
+      document.setIn(['docker', 'registry-mirrors'], changes.registryMirrors);
+    }
     if (changes.mounts !== undefined) document.set('mounts', parseMounts(changes.mounts));
     if (changes.modelRunner !== undefined) document.set('modelRunner', changes.modelRunner);
     if (changes.dns !== undefined) {
@@ -203,5 +243,13 @@ export function createSettingsService(options: {
     return settings;
   }
 
-  return { load, save };
+  async function initializeDefaultMirrors(): Promise<'missing' | 'unchanged' | 'configured'> {
+    const current = await load();
+    if (!current) return 'missing';
+    if (current.runtime !== 'docker' || Object.hasOwn(jsonObject(current.docker, 'Docker'), 'registry-mirrors')) return 'unchanged';
+    await save(current.revision, { registryMirrors: [...defaultRegistryMirrors] });
+    return 'configured';
+  }
+
+  return { load, save, initializeDefaultMirrors };
 }

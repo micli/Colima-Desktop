@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { app, shell } = require('electron');
 
+if (process.env.TEST_QUIT_ON_SIGUSR2 === '1') process.on('SIGUSR2', () => app.quit());
 app.requestSingleInstanceLock = () => true;
 if (process.env.TEST_EXTERNAL_URL_LOG) {
   const log = process.env.TEST_EXTERNAL_URL_LOG;

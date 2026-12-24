@@ -415,6 +415,18 @@ th:last-child, td:last-child { padding-right: 12px; text-align: right; }
 .settings-numbers .settings-field { margin-top: 0; }
 .settings-editor { max-width: 860px; }
 .settings-editor textarea { min-height: 260px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 400; }
+.settings-mirrors { max-width: 860px; margin-top: 24px; }
+.settings-mirrors h3 { margin-bottom: 8px; font-size: 13px; }
+.settings-mirrors-layout { display: flex; align-items: flex-start; gap: 12px; margin-top: 12px; }
+.settings-mirrors-main { flex: 1; min-width: 0; }
+.settings-mirrors-list { min-height: 120px; max-height: 240px; overflow-y: auto; padding: 6px; border: 1px solid #dfe5ee; border-radius: 6px; }
+.settings-mirrors-list > p { padding: 8px; }
+.settings-mirror-option { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px; border-radius: 4px; font-size: 12px; }
+.settings-mirror-option.selected { background: #edf3ff; }
+.settings-mirror-option span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-mirrors-actions { display: flex; flex-direction: column; gap: 6px; }
+.settings-mirror-dialog { position: fixed; inset: 0; width: min(460px, calc(100vw - 40px)); margin: auto; }
+.settings-mirror-dialog::backdrop { background: #10172580; }
 .settings-engine-docs { margin-top: 10px; }
 .settings-engine-example { max-width: 860px; margin-top: 24px; padding: 16px; border: 1px solid #e6eaf0; border-radius: 6px; color: #516077; font-size: 12px; line-height: 1.6; }
 .settings-engine-example h3 { margin: 0 0 8px; color: #26364c; font-size: 13px; }
@@ -520,6 +532,8 @@ th:last-child, td:last-child { padding-right: 12px; text-align: right; }
   .settings-heading, .settings-footer { border-color: #343c49; }
   .settings-field input, .settings-field select, .settings-field textarea { color: #edf2fa; background: #292f3a; border-color: #485364; }
   .settings-engine-example { color: #c9d8ef; border-color: #485364; }
+  .settings-mirrors-list { border-color: #485364; }
+  .settings-mirror-option.selected { background: #263b5e; }
   .settings-engine-example h3 { color: #edf2fa; }
   .settings-engine-example pre { background: #292f3a; }
 }

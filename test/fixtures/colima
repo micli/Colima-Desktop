@@ -13,6 +13,25 @@ if (process.env.FAKE_COLIMA_ERROR) {
   process.stderr.write(process.env.FAKE_COLIMA_ERROR);
   process.exit(1);
 }
+if (args[0] === 'start' && args[1] === '--help') {
+  process.stdout.write(process.env.FAKE_COLIMA_NO_MIRROR_HELP_FILE && fs.existsSync(process.env.FAKE_COLIMA_NO_MIRROR_HELP_FILE)
+    ? 'Usage: colima start\n' : '      --registry-mirror strings   registry mirrors\n');
+  process.exit(0);
+}
+if (args[0] === 'start' && process.env.FAKE_COLIMA_CREATE_CONFIG === '1') {
+  const profile = args.find((arg) => arg.startsWith('--profile='))?.slice('--profile='.length);
+  if (profile) {
+    const path = require('node:path');
+    const directory = path.join(process.env.COLIMA_HOME, profile);
+    const file = path.join(directory, 'colima.yaml');
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(directory, { recursive: true });
+      const mirrors = args.filter((arg) => arg.startsWith('--registry-mirror=')).map((arg) => arg.slice('--registry-mirror='.length));
+      const docker = mirrors.length ? { 'registry-mirrors': mirrors } : {};
+      fs.writeFileSync(file, `cpu: 2\nmemory: 2\ndisk: 100\nruntime: docker\ndocker: ${JSON.stringify(docker)}\n`);
+    }
+  }
+}
 if (args[0] === 'list') {
   process.stdout.write(process.env.FAKE_COLIMA_LIST_FILE
     ? fs.readFileSync(process.env.FAKE_COLIMA_LIST_FILE, 'utf8') : process.env.FAKE_COLIMA_LIST || '');

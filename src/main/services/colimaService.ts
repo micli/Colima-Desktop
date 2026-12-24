@@ -180,10 +180,35 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
       return { instances: parseInstances(output), version: (version.split(/\r?\n/)[0] ?? '').trim() };
     },
 
-    async perform(action: unknown, profile: unknown, progress?: (line: string) => void): Promise<void> {
+    async stopAll(): Promise<void> {
+      const instances = parseInstances(await run(['list', '--json'], 30_000));
+      const failures: string[] = [];
+      for (const instance of instances) {
+        if (instance.status === 'Stopped' || instance.status === 'Broken') continue;
+        if (instance.status !== 'Running') {
+          failures.push(`${instance.name}: unknown status ${String(instance.status)}`);
+          continue;
+        }
+        try {
+          await run(['stop', `--profile=${instance.name}`], 30 * 60_000);
+        } catch (error) {
+          const detail = error instanceof ColimaError && typeof error.parameters.detail === 'string'
+            ? error.parameters.detail : errorDetail(error);
+          failures.push(`${instance.name}: ${detail}`);
+        }
+      }
+      if (failures.length) throw new Error(failures.join('\n'));
+    },
+
+    async supportsRegistryMirrors(): Promise<boolean> {
+      return /(?:^|\s)--registry-mirror(?:[=\s,]|$)/m.test(await run(['start', '--help'], 15_000));
+    },
+
+    async perform(action: unknown, profile: unknown, progress?: (line: string) => void, mirrors: readonly string[] = []): Promise<void> {
       const validated = validateColimaOperation(action, profile);
       const command = validated.action === 'create' ? 'start' : validated.action;
-      const flags = validated.action === 'delete' ? ['--data', '--force'] : [];
+      const flags = validated.action === 'delete' ? ['--data', '--force']
+        : validated.action === 'start' || validated.action === 'create' ? mirrors.map((mirror) => `--registry-mirror=${mirror}`) : [];
       await run([command, `--profile=${validated.profile}`, ...flags], 30 * 60_000, progress);
     }
   };

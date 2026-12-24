@@ -1,7 +1,7 @@
 {
   "name": "colima-desktop",
   "desktopName": "io.github.micli.colimadesktop.desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A desktop interface for Colima on macOS and Linux",
   "main": "out/main/index.js",
   "scripts": {
@@ -10,7 +10,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "start": "npm run build && node scripts/launch-electron.cjs start",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test dist/tests/test/*.test.js",
-    "package": "npm run build && node scripts/package-app.cjs"
+    "package": "npm run build && node scripts/package-app.cjs",
+    "package:macos": "npm run build && node scripts/package-app.cjs darwin",
+    "package:linux": "npm run build && node scripts/package-app.cjs linux",
+    "package:windows": "npm run build && node scripts/package-app.cjs win32",
+    "package:all": "node scripts/package-all.cjs"
   },
   "repository": {
     "type": "git",

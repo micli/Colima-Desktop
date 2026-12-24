@@ -239,6 +239,7 @@ export interface ColimaSettings {
   disk: number;
   kubernetes: boolean;
   docker: string;
+  registryMirrors: string[] | null;
   mounts: string;
   dns: string[];
   hostCpus: number;
@@ -251,6 +252,7 @@ export interface ColimaSettingsChanges {
   disk?: number;
   kubernetes?: boolean;
   docker?: string;
+  registryMirrors?: string[];
   mounts?: string;
   dns?: string[];
   modelRunner?: ModelRunner;
@@ -334,6 +336,8 @@ export interface DesktopBridge {
   saveColimaSettings(revision: number, changes: ColimaSettingsChanges): Promise<ColimaResult<ColimaSettings>>;
   getLoginAtStartup(): Promise<ColimaResult<boolean | null>>;
   setLoginAtStartup(enabled: boolean): Promise<ColimaResult<boolean>>;
+  getStopOnQuit(): Promise<ColimaResult<boolean>>;
+  setStopOnQuit(enabled: boolean): Promise<ColimaResult<boolean>>;
   setLocale(locale: Locale): Promise<void>;
   setTheme(theme: DesktopTheme): Promise<void>;
   onOpenSettings(listener: () => void): () => void;

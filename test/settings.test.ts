@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { createSettingsService } from '../src/main/services/settingsService';
+import { createSettingsService, newProfileUsesDefaultMirrors } from '../src/main/services/settingsService';
+import { defaultRegistryMirrors } from '../src/registryMirrors';
 
 const config = `# Existing Colima configuration
 cpu: 2
@@ -171,4 +172,102 @@ test('only allows model runner selection for a compatible Colima instance', asyn
   assert.ok(linux);
   assert.equal(linux.modelRunner, null);
   await assert.rejects(unsupported.save(linux.revision, { modelRunner: 'docker' }), /unavailable/);
+});
+
+test('saves and clears registry mirrors without losing other Docker configuration', async (t) => {
+  const { file, service } = fixture(t);
+  const current = await service.load();
+  assert.ok(current);
+  assert.deepEqual(current.registryMirrors, []);
+  const saved = await service.save(current.revision, {
+    docker: '{"debug":true,"features":{"buildkit":true},"registry-mirrors":["https://old.example"]}',
+    registryMirrors: ['https://mirror.example', 'http://localhost:5000']
+  });
+  assert.deepEqual(saved.registryMirrors, ['https://mirror.example', 'http://localhost:5000']);
+  assert.deepEqual(parse(fs.readFileSync(file, 'utf8')).docker, {
+    debug: true, features: { buildkit: true }, 'registry-mirrors': ['https://mirror.example', 'http://localhost:5000']
+  });
+  const reordered = await service.save(saved.revision, { registryMirrors: ['http://localhost:5000', 'https://mirror.example'] });
+  assert.deepEqual(parse(fs.readFileSync(file, 'utf8')).docker['registry-mirrors'], ['http://localhost:5000', 'https://mirror.example']);
+  const cleared = await service.save(reordered.revision, { registryMirrors: [] });
+  assert.deepEqual(cleared.registryMirrors, []);
+  assert.deepEqual(parse(fs.readFileSync(file, 'utf8')).docker, { debug: true, features: { buildkit: true }, 'registry-mirrors': [] });
+  assert.equal(await service.initializeDefaultMirrors(), 'unchanged');
+  assert.deepEqual((await service.load())?.registryMirrors, []);
+});
+
+test('initializes absent Docker mirrors without changing configured or non-Docker instances', async (t) => {
+  const { home, file, service } = fixture(t);
+  fs.writeFileSync(file, config.replace('debug: false', '# Keep this comment\n  debug: false'));
+  assert.equal(await service.initializeDefaultMirrors(), 'configured');
+  assert.deepEqual(parse(fs.readFileSync(file, 'utf8')).docker['registry-mirrors'], [...defaultRegistryMirrors]);
+  assert.match(fs.readFileSync(file, 'utf8'), /# Keep this comment/);
+  assert.equal(await service.initializeDefaultMirrors(), 'unchanged');
+
+  for (const value of ['[]', 'null', '["https://custom.example"]', 'invalid']) {
+    const text = config.replace('debug: false', `debug: false\n  registry-mirrors: ${value}`);
+    fs.writeFileSync(file, text);
+    assert.equal(await service.initializeDefaultMirrors(), 'unchanged');
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+  }
+  const containerd = config.replace('runtime: docker', 'runtime: containerd');
+  fs.writeFileSync(file, containerd);
+  assert.equal(await service.initializeDefaultMirrors(), 'unchanged');
+  assert.equal(fs.readFileSync(file, 'utf8'), containerd);
+  assert.equal(await createSettingsService({ home, environment: {}, platform: 'darwin', profile: 'missing' }).initializeDefaultMirrors(), 'missing');
+});
+
+test('respects custom registry mirrors and runtimes in new instance templates', async (t) => {
+  const { home } = fixture(t);
+  const options = { home, environment: {}, platform: 'darwin' as const };
+  assert.equal(await newProfileUsesDefaultMirrors(options), true);
+  const templates = path.join(home, '.colima', '_templates');
+  fs.mkdirSync(templates);
+  const file = path.join(templates, 'default.yaml');
+  for (const [text, expected] of [
+    ['runtime: docker\ndocker:\n  debug: true\n', true],
+    ['runtime: docker\ndocker:\n  registry-mirrors: []\n', false],
+    ['runtime: docker\ndocker:\n  registry-mirrors: ["https://custom.example"]\n', false],
+    ['runtime: containerd\n', false]
+  ] as const) {
+    fs.writeFileSync(file, text);
+    assert.equal(await newProfileUsesDefaultMirrors(options), expected);
+  }
+  fs.writeFileSync(file, 'docker: [\n');
+  await assert.rejects(newProfileUsesDefaultMirrors(options));
+});
+
+test('initializes Docker settings expressed as a YAML alias without altering the anchor', async (t) => {
+  const { file, service } = fixture(t);
+  fs.writeFileSync(file, config.replace('docker:\n  debug: false', 'base: &base\n  debug: false\ndocker: *base'));
+  assert.equal(await service.initializeDefaultMirrors(), 'configured');
+  const result = parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(result.base, { debug: false });
+  assert.deepEqual(result.docker, { debug: false, 'registry-mirrors': [...defaultRegistryMirrors] });
+  for (const docker of ['docker: null', 'docker: {}', '']) {
+    fs.writeFileSync(file, config.replace('docker:\n  debug: false', docker));
+    assert.equal(await service.initializeDefaultMirrors(), 'configured');
+    assert.deepEqual(parse(fs.readFileSync(file, 'utf8')).docker['registry-mirrors'], [...defaultRegistryMirrors]);
+  }
+});
+
+test('rejects invalid mirror URLs and exposes malformed existing lists for correction', async (t) => {
+  const { file, service } = fixture(t);
+  const current = await service.load();
+  assert.ok(current);
+  for (const url of ['mirror.example', 'ftp://mirror.example', 'https://user:secret@mirror.example', 'https://mirror.example/?x=1', 'https://host:99999']) {
+    await assert.rejects(service.save(current.revision, { registryMirrors: [url] }), /Invalid registry mirror/);
+  }
+  await assert.rejects(service.save(current.revision, { registryMirrors: Array(21).fill('https://mirror.example') }), /Invalid registry mirror/);
+  assert.equal(fs.readFileSync(file, 'utf8'), config);
+  fs.writeFileSync(file, config.replace('debug: false', 'debug: false\n  registry-mirrors: invalid'));
+  const malformed = await service.load();
+  assert.ok(malformed);
+  assert.equal(malformed.registryMirrors, null);
+  const fixed = await service.save(malformed.revision, { docker: '{"debug":false,"registry-mirrors":["https://mirror.example"]}' });
+  assert.deepEqual(fixed.registryMirrors, ['https://mirror.example']);
+  fs.writeFileSync(file, config.replace('runtime: docker', 'runtime: containerd'));
+  const containerd = await service.load();
+  assert.ok(containerd);
+  await assert.rejects(service.save(containerd.revision, { registryMirrors: ['https://mirror.example'] }), /does not use the Docker runtime/);
 });

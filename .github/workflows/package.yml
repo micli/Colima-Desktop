@@ -89,6 +89,7 @@ jobs:
           PACKAGE_DIRECTORY: ${{ steps.package.outputs.directory }}
           PACKAGE_TARGET: ${{ matrix.target }}
           PACKAGE_ARCH: ${{ matrix.arch }}
+          PACKAGE_SIGN_MACOS: ${{ inputs.sign_macos }}
         run: |
           $ErrorActionPreference = 'Stop'
           $directory = $env:PACKAGE_DIRECTORY
@@ -103,9 +104,12 @@ jobs:
           $archiveDirectory = Join-Path $env:GITHUB_WORKSPACE 'release/artifacts'
           New-Item -ItemType Directory -Force -Path $archiveDirectory | Out-Null
           if ($env:PACKAGE_TARGET -eq 'macos') {
-            $archive = Join-Path $archiveDirectory "ColimaDesktop-macos-$arch.zip"
-            & /usr/bin/ditto -c -k --sequesterRsrc --keepParent (Join-Path $directory 'Colima Desktop.app') $archive
-            if ($LASTEXITCODE -ne 0) { throw 'Failed to archive the macOS app.' }
+            if ($env:PACKAGE_SIGN_MACOS -eq 'true' -and (-not $env:COLIMA_MAC_SIGN_IDENTITY -or -not $env:COLIMA_MAC_NOTARY_PROFILE -or -not $env:COLIMA_MAC_KEYCHAIN)) {
+              throw 'macOS disk image signing credentials are missing.'
+            }
+            $archive = Join-Path $archiveDirectory "ColimaDesktop-macos-$arch.dmg"
+            & node scripts/create-dmg.cjs (Join-Path $directory 'Colima Desktop.app') $archive
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to create the macOS disk image.' }
           } elseif ($env:PACKAGE_TARGET -eq 'linux') {
             $archive = Join-Path $archiveDirectory "ColimaDesktop-linux-$arch.tar.gz"
             & tar -C (Split-Path -Parent $directory) -czf $archive (Split-Path -Leaf $directory)

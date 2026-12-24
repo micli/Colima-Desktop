@@ -133,8 +133,10 @@ npm run package:all
 ```
 
 The command waits for all five jobs and, if all succeed, downloads their output to `release/github-<run-id>/`.
-macOS and Windows outputs are ZIP files; Linux output is a `.tar.gz` file.
-By default, the macOS output is ad hoc signed and the Windows output is unsigned.
+macOS output is a DMG containing the app and an Applications shortcut, Windows output is a ZIP,
+and Linux output is a `.tar.gz` file.
+By default, the macOS app is ad hoc signed, the DMG is unsigned and not notarized,
+and the Windows output is unsigned.
 Update the Linux desktop entry paths after downloading or moving the app, as described in [Local builds](#local-builds).
 
 ### Optional: sign and notarize the macOS artifact
@@ -167,8 +169,8 @@ After configuring the secrets, run:
 npm run package:all -- --sign-macos
 ```
 
-The macOS job imports the certificate into a temporary keychain, signs, notarizes, and staples the app,
-then removes the keychain. Missing credentials, signing errors, or notarization errors fail the job.
+The macOS job imports the certificate into a temporary keychain, signs, notarizes, and staples both the app
+and the DMG, then removes the keychain. Missing credentials, signing errors, or notarization errors fail the job.
 Verify and test the downloaded app on a target system before distributing it.
 
 ## Troubleshooting

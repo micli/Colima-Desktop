@@ -30,6 +30,10 @@ const { findRun, packageAll }: {
   findRun(runs: { displayTitle: string; headSha: string; databaseId: number }[], requestId: string, commit: string): number | undefined;
   packageAll(args: string[], run: (program: string, args: string[], capture?: boolean) => string, release: string): void;
 } = require(path.join(root, 'scripts', 'package-all.cjs'));
+const { createDmg }: {
+  createDmg(app: string, output: string, environment?: NodeJS.ProcessEnv,
+    run?: (program: string, args: string[], capture?: boolean) => string): void;
+} = require(path.join(root, 'scripts', 'create-dmg.cjs'));
 
 test('packaging selects the native icon for each supported platform', () => {
   assert.equal(packageOptions('darwin', '/tmp/output', {}).icon, path.join(root, 'src', 'assets', 'icon-macos.icns'));
@@ -68,6 +72,69 @@ test('macOS release signing requires both a Developer ID identity and a notary p
   assert.equal(packageConfig.osxSign?.identity, 'Developer ID Application: Example (TEAM)');
   assert.equal(packageConfig.osxSign?.continueOnError, false);
   assert.equal(packageConfig.osxNotarize?.keychainProfile, 'notary');
+});
+
+test('macOS disk image fails when notarization is rejected', {
+  skip: process.platform === 'win32' ? 'requires POSIX symlinks' : false
+}, (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-dmg-signing-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const calls: string[][] = [];
+  const run = (program: string, args: string[]): string => {
+    calls.push([program, ...args]);
+    return args[0] === 'notarytool' ? '{"status":"Invalid","id":"fixture"}' : '';
+  };
+  assert.throws(() => createDmg(directory, path.join(directory, 'output.dmg'), {
+    COLIMA_MAC_SIGN_IDENTITY: 'Developer ID Application: Example (TEAM)',
+    COLIMA_MAC_NOTARY_PROFILE: 'notary', COLIMA_MAC_KEYCHAIN: '/tmp/signing.keychain-db'
+  }, run), /notarization failed: Invalid/);
+  assert.ok(calls.some((call) => call[0] === '/usr/bin/codesign' && call.includes('--timestamp')));
+  assert.ok(calls.some((call) => call.includes('--keychain-profile') && call.includes('--wait')));
+  assert.ok(!calls.some((call) => call.includes('staple')));
+});
+
+test('macOS disk image is signed and stapled after notarization', {
+  skip: process.platform === 'win32' ? 'requires POSIX symlinks' : false
+}, (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-dmg-signing-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const calls: string[][] = [];
+  createDmg(directory, path.join(directory, 'output.dmg'), {
+    COLIMA_MAC_SIGN_IDENTITY: 'Developer ID Application: Example (TEAM)',
+    COLIMA_MAC_NOTARY_PROFILE: 'notary', COLIMA_MAC_KEYCHAIN: '/tmp/signing.keychain-db'
+  }, (program, args) => {
+    calls.push([program, ...args]);
+    return args[0] === 'notarytool' ? '{"status":"Accepted","id":"fixture"}' : '';
+  });
+  assert.ok(calls.some((call) => call.includes('--sign') && call.includes('--timestamp')));
+  assert.ok(calls.some((call) => call.includes('staple')));
+  assert.ok(calls.some((call) => call.includes('validate')));
+  assert.ok(calls.some((call) => call.includes('--verify')));
+});
+
+test('macOS disk image contains the app and Applications shortcut', {
+  skip: process.platform !== 'darwin' ? 'requires macOS' : false
+}, (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-dmg-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const app = path.join(directory, 'fixture.app');
+  const mount = path.join(directory, 'mount');
+  const image = path.join(directory, 'fixture.dmg');
+  fs.mkdirSync(path.join(app, 'Contents'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'Contents', 'fixture'), 'test');
+  fs.mkdirSync(mount);
+  createDmg(app, image, {});
+  const modernDiskutil = Number(os.release().split('.')[0]) >= 25;
+  const tool = modernDiskutil ? '/usr/sbin/diskutil' : '/usr/bin/hdiutil';
+  const args = modernDiskutil ? ['image', 'attach', '--nobrowse', '--readOnly', '--mountPoint', mount, image]
+    : ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, image];
+  execFileSync(tool, args);
+  try {
+    assert.equal(fs.readFileSync(path.join(mount, 'Colima Desktop.app', 'Contents', 'fixture'), 'utf8'), 'test');
+    assert.equal(fs.readlinkSync(path.join(mount, 'Applications')), '/Applications');
+  } finally {
+    execFileSync('/usr/sbin/diskutil', ['eject', mount]);
+  }
 });
 
 test('all-platform packaging selects only the requested workflow and commit', () => {

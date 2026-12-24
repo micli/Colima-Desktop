@@ -133,8 +133,8 @@ npm run package:all
 ```
 
 命令等待五个任务完成，成功后将产物下载到 `release/github-<run-id>/`。
-macOS 和 Windows 产物为 ZIP，Linux 产物为 `.tar.gz`。
-默认的 macOS 产物只有临时签名，Windows 产物未签名。
+macOS 产物为包含应用和“应用程序”快捷方式的 DMG，Windows 产物为 ZIP，Linux 产物为 `.tar.gz`。
+默认的 macOS 应用只有临时签名，DMG 未签名且未经公证，Windows 产物也未签名。
 Linux 桌面入口需要在下载或移动后按[本地构建](#本地构建)一节更新路径。
 
 ### 可选：签名和公证 macOS 产物
@@ -167,7 +167,7 @@ Base64 不会加密私钥。不要将 `.p12`、密码或密钥提交到 Git，�
 npm run package:all -- --sign-macos
 ```
 
-macOS 任务会导入证书到临时钥匙串，完成签名、公证和票据附加，然后删除临时钥匙串。
+macOS 任务会导入证书到临时钥匙串，分别对应用和 DMG 完成签名、公证和票据附加，然后删除临时钥匙串。
 缺少凭据或签名、公证失败时任务会失败。下载后仍需在目标系统上验证并测试应用。
 
 ## 常见问题

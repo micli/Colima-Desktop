@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BuildBuilder, BuildHistorySnapshot, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerPullProgress, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageSummary, TerminalEvent, VolumeSnapshot } from '../types';
+import type { BuildBuilder, BuildHistorySnapshot, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerPullProgress, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, TerminalEvent, VolumeSnapshot } from '../types';
 
 export type { ColimaAction, ColimaInstallResult, ColimaResult, ColimaSnapshot, ContainerSummary, DesktopBridge } from '../types';
 
@@ -77,6 +77,12 @@ const desktop: DesktopBridge = {
     ipcRenderer.on('hub:pull-progress', handler);
     return () => ipcRenderer.removeListener('hub:pull-progress', handler);
   },
+  pullPublicHubImage: (repository, tag) => invoke<ColimaResult<void>>('docker:pull-image', repository, tag),
+  onPublicHubPullProgress: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: ContainerPullProgress) => listener(progress);
+    ipcRenderer.on('docker:pull-image-progress', handler);
+    return () => ipcRenderer.removeListener('docker:pull-image-progress', handler);
+  },
   createContainer: (options) => invoke<ColimaResult<ContainerCreateResult>>('docker:create-container', options),
   onContainerCreateProgress: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, stage: unknown, detail?: ContainerPullProgress) => {
@@ -87,6 +93,7 @@ const desktop: DesktopBridge = {
   },
   listImages: () => invoke<ColimaResult<ImageSummary[]>>('docker:list-images'),
   inspectImage: (id) => invoke<ColimaResult<ContainerImage>>('docker:inspect-image', id),
+  imageHistory: (id) => invoke<ColimaResult<ImageHistoryEntry[]>>('docker:image-history', id),
   runImage: (id, name) => invoke<ColimaResult<void>>('docker:run-image', id, name),
   removeImage: (target) => invoke<ColimaResult<void>>('docker:remove-image', target),
   listVolumes: () => invoke<ColimaResult<VolumeSnapshot>>('docker:list-volumes'),

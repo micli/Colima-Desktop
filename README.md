@@ -149,8 +149,11 @@ Memory usage is not collected for paused containers, and total memory use is una
 <details>
 <summary>Local images and Docker Hub login</summary>
 
-The Images page shows local Docker images for the selected instance. Search, filter, choose columns, inspect details, and create and start a container using an image's default command.
-Delete individual image tags or selected tags from filtered results after confirmation. Docker may refuse to delete an image still used by a container. Untagged images are deleted by ID.
+The Images page shows local Docker images for the selected instance. Search by name, tag, or ID, filter, choose columns, inspect details, and create and start a container using an image's default command.
+Select Pull image to search public Docker Hub images or enter a repository and tag manually, then pull it into the selected instance without creating a container.
+Public pulls do not use Docker Hub account credentials. Use My Hub for private repositories.
+Image details include Docker's build history, which may be incomplete and is not the original Dockerfile.
+Delete individual image tags after confirmation. Docker may refuse to delete an image still used by a container. Untagged images are deleted by ID.
 Status indicators include running and stopped containers. Image size totals count distinct image IDs, so shared layers may be counted more than once and the result does not represent actual disk usage.
 
 Use the account button at the top right to start browser device authorization through the local Docker CLI and confirm the one-time code on Docker's login page.

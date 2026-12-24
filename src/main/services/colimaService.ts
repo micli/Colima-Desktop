@@ -180,7 +180,7 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
       return { instances: parseInstances(output), version: (version.split(/\r?\n/)[0] ?? '').trim() };
     },
 
-    async stopAll(): Promise<void> {
+    async stopAll(progress?: (profile: string, detail: string) => void): Promise<void> {
       const instances = parseInstances(await run(['list', '--json'], 30_000));
       const failures: string[] = [];
       for (const instance of instances) {
@@ -190,7 +190,9 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
           continue;
         }
         try {
-          await run(['stop', `--profile=${instance.name}`], 30 * 60_000);
+          progress?.(instance.name, '');
+          await run(['stop', `--profile=${instance.name}`], 30 * 60_000,
+            (detail) => progress?.(instance.name, detail));
         } catch (error) {
           const detail = error instanceof ColimaError && typeof error.parameters.detail === 'string'
             ? error.parameters.detail : errorDetail(error);

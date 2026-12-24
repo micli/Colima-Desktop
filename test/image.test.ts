@@ -18,6 +18,20 @@ test('filters image tags by query and container usage', () => {
   assert.deepEqual(filterImages(images, 'app', 'unused'), []);
 });
 
+test('searches tags case-insensitively across large image lists', () => {
+  const manyImages: ImageSummary[] = Array.from({ length: 200 }, (_, index) => ({
+    id: `sha256:${index}`,
+    reference: `localhost:5000/team/app-${index}:${index === 173 ? 'release-V7' : 'stable'}`,
+    created: 1,
+    size: 100,
+    inUse: index % 2 === 1
+  }));
+  assert.deepEqual(filterImages(manyImages, '  RELEASE-v7  ', 'all'), [manyImages[173]]);
+  assert.deepEqual(filterImages(manyImages, 'release-v7', 'used'), [manyImages[173]]);
+  assert.deepEqual(filterImages(manyImages, 'release-v7', 'unused'), []);
+  assert.equal(filterImages(manyImages, 'missing-tag', 'all').length, 0);
+});
+
 test('distinguishes registry ports from tags and counts each image ID once', () => {
   assert.deepEqual(imageName('localhost:5000/team/app:v1'), { name: 'localhost:5000/team/app', tag: 'v1' });
   assert.deepEqual(imageName('localhost:5000/team/app'), { name: 'localhost:5000/team/app', tag: null });

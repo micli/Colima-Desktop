@@ -482,7 +482,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     }
   }
 
-  async function pullHubImage(repository: string, tag: string): Promise<ColimaResult<void>> {
+  async function pullImage(repository: string, tag: string, authenticated: boolean): Promise<ColimaResult<void>> {
     if (busyRef.current || externalBusyRef.current) return { error: message('errorBusy') };
     requestRef.current++;
     busyRef.current = true;
@@ -491,10 +491,11 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     let unsubscribe: (() => void) | undefined;
     try {
       if (!bridge) throw new LocalizedError(message('errorBridge'));
-      unsubscribe = bridge.onHubPullProgress((pull) => {
+      const onProgress = (pull: ContainerPullProgress) => {
         if (mountedRef.current) setOperation({ message: message('pullingImage'), pull });
-      });
-      return await bridge.pullMyHubImage(repository, tag);
+      };
+      unsubscribe = authenticated ? bridge.onHubPullProgress(onProgress) : bridge.onPublicHubPullProgress(onProgress);
+      return authenticated ? await bridge.pullMyHubImage(repository, tag) : await bridge.pullPublicHubImage(repository, tag);
     } catch (error) {
       return { error: errorMessage(error) };
     } finally {
@@ -504,6 +505,14 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
       busyRef.current = false;
       if (mountedRef.current) { setBusy(false); setOperation(null); }
     }
+  }
+
+  function pullHubImage(repository: string, tag: string): Promise<ColimaResult<void>> {
+    return pullImage(repository, tag, true);
+  }
+
+  function pullPublicHubImage(repository: string, tag: string): Promise<ColimaResult<void>> {
+    return pullImage(repository, tag, false);
   }
 
   function refreshFromUser() {
@@ -561,8 +570,10 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     installing,
     busy: busy || !!colimaOperation || colimaRefreshing,
     operation: colimaOperation ? {
-      message: message(operationKey(colimaOperation.action), { name: colimaOperation.profile }),
-      detail: colimaOperation.detail
+      message: colimaOperation.action === 'quit' ? message('stoppingOnQuit')
+        : message(operationKey(colimaOperation.action), { name: colimaOperation.profile }),
+      detail: colimaOperation.action === 'quit' && colimaOperation.profile
+        ? [colimaOperation.profile, colimaOperation.detail].filter(Boolean).join(': ') : colimaOperation.detail
     } : operation ?? (colimaRefreshing ? { message: message('refreshingOperation') } : null),
     search,
     changeLanguage,
@@ -577,6 +588,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     createContainer,
     runImage,
     pullHubImage,
+    pullPublicHubImage,
     refresh: refreshFromUser,
     openInstallGuide,
     openColimaGuide

@@ -39,5 +39,5 @@ export function createQuitHandler(options: {
     return true;
   }
 
-  return { handle, isStopping: () => stopping };
+  return { handle, isStopping: () => stopping && !finished };
 }

@@ -44,6 +44,7 @@ test('waits for shutdown, ignores repeated quit requests, and permits the final 
   await stopping;
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(quits, 1);
+  assert.equal(handler.isStopping(), false);
   assert.equal(handler.handle(event), false);
 });
 

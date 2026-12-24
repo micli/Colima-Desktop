@@ -113,6 +113,12 @@ export interface ImageSummary {
   inUse: boolean;
 }
 
+export interface ImageHistoryEntry {
+  created: number;
+  createdBy: string;
+  size: number;
+}
+
 export interface ImageTarget {
   id: string;
   reference: string | null;
@@ -172,11 +178,9 @@ export interface ContainerPullProgress {
   total?: number;
 }
 
-export interface ColimaOperation {
-  action: ColimaAction;
-  profile: string;
-  detail: string;
-}
+export type ColimaOperation =
+  | { action: ColimaAction; profile: string; detail: string }
+  | { action: 'quit'; profile?: string; detail: string };
 
 export interface ContainerCreateResult {
   id: string;
@@ -317,10 +321,13 @@ export interface DesktopBridge {
   listMyHubTags(repository: string, page: number): Promise<ColimaResult<HubTagPage>>;
   pullMyHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
   onHubPullProgress(listener: (progress: ContainerPullProgress) => void): () => void;
+  pullPublicHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
+  onPublicHubPullProgress(listener: (progress: ContainerPullProgress) => void): () => void;
   createContainer(options: ContainerCreateRequest): Promise<ColimaResult<ContainerCreateResult>>;
   onContainerCreateProgress(listener: (stage: ContainerCreateStage, detail?: ContainerPullProgress) => void): () => void;
   listImages(): Promise<ColimaResult<ImageSummary[]>>;
   inspectImage(id: string): Promise<ColimaResult<ContainerImage>>;
+  imageHistory(id: string): Promise<ColimaResult<ImageHistoryEntry[]>>;
   runImage(id: string, name: string): Promise<ColimaResult<void>>;
   removeImage(target: ImageTarget): Promise<ColimaResult<void>>;
   listVolumes(): Promise<ColimaResult<VolumeSnapshot>>;

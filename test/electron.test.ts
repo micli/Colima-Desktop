@@ -10,6 +10,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parse } from 'yaml';
 import { defaultRegistryMirrors } from '../src/registryMirrors';
+import { resolveLocale, translate } from '../src/i18n';
 
 const root = process.env.COLIMA_TEST_ROOT || path.resolve(__dirname, '../../..');
 
@@ -1407,11 +1408,15 @@ test('Electron waits for all running Colima instances when quitting', {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-quit-e2e-'));
   const colimaHome = path.join(directory, 'colima');
   const log = path.join(directory, 'commands.log');
+  const failure = path.join(directory, 'failure');
+  const errorLog = path.join(directory, 'error.log');
   fs.mkdirSync(colimaHome);
+  fs.writeFileSync(failure, 'fixture stop failure');
   const environment: NodeJS.ProcessEnv = {
     ...process.env, PATH: `${path.join(root, 'test', 'fixtures')}${path.delimiter}${process.env.PATH}`,
     COLIMA_HOME: colimaHome, FAKE_COLIMA_LOG: log, FAKE_COLIMA_PROGRESS: 'stopping',
-    FAKE_COLIMA_DELAY: '1000', TEST_QUIT_ON_SIGUSR2: '1',
+    FAKE_COLIMA_DELAY: '1500', FAKE_COLIMA_ACTION_ERROR_FILE: failure,
+    TEST_QUIT_ON_SIGUSR2: '1', TEST_CLOSE_ON_SIGUSR1: '1', TEST_ERROR_BOX_LOG: errorLog,
     FAKE_COLIMA_LIST: '{"name":"default","status":"Running"}\n{"name":"dev","status":"Running"}\n{"name":"off","status":"Stopped"}\n'
   };
   delete environment.FAKE_COLIMA_ERROR;
@@ -1438,15 +1443,27 @@ test('Electron waits for all running Colima instances when quitting', {
   await waitFor(() => fs.existsSync(path.join(directory, 'profile', 'desktop-preferences.json')), 'quit preference saved');
   assert.ok(child.pid);
   process.kill(child.pid, 'SIGUSR2');
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#operation-title')"), 'quit progress overlay');
+  const locale = resolveLocale(await window.evaluate<string>('document.documentElement.lang'));
+  assert.equal(await window.evaluate<string>("document.querySelector('#operation-title').textContent"), translate(locale, 'stoppingOnQuit'));
+  assert.equal(await window.evaluate<boolean>("document.querySelector('.app-content').inert"), true);
+  assert.equal(await window.evaluate<boolean>("document.activeElement?.classList.contains('operation-dialog')"), true);
+  process.kill(child.pid, 'SIGUSR1');
   await waitFor(() => {
     if (!fs.existsSync(log)) return false;
     return fs.readFileSync(log, 'utf8').includes('"stop"');
   }, 'stop commands');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-detail')?.textContent || ''")).includes('stopping'), 'quit stop progress');
   assert.equal(child.exitCode, null, 'application must wait for stop commands');
+  await waitFor(() => fs.existsSync(errorLog), 'shutdown failure');
+  assert.match(fs.readFileSync(errorLog, 'utf8'), /fixture stop failure/);
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('.operation-dialog') && !document.querySelector('.app-content').inert"), 'shutdown failure recovery');
+  fs.unlinkSync(failure);
+  process.kill(child.pid, 'SIGUSR2');
   assert.deepEqual(await waitForExit(child), { code: 0, signal: null });
   const commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(commands.filter((command) => command.args[0] === 'stop').map((command) => command.args[1]).sort(),
-    ['--profile=default', '--profile=dev']);
+    ['--profile=default', '--profile=default', '--profile=dev', '--profile=dev']);
 });
 
 test('Electron initializes defaults without replacing existing mirror choices', {
@@ -1744,6 +1761,9 @@ test('Electron keeps container creation focus outlines visible', {
   await assertFocus('#create-command');
   await window.evaluate("document.querySelector('#create-tab-preview').click()");
   await assertFocus('#copy-create-command');
+  await window.evaluate("document.querySelector('#create-tab-image').click()");
+  assert.equal(await window.evaluate("document.querySelector('#hub-tag').value"), 'latest');
+  assert.equal(await window.evaluate<boolean>("document.querySelector('[name=hub-image]').checked"), true);
   await window.send('Emulation.clearDeviceMetricsOverride');
 });
 
@@ -2067,6 +2087,318 @@ test('Electron keeps the container table stable while metrics refresh', {
   }
 });
 
+test('Electron searches, pulls, and manages images and displays build history', {
+  skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
+  timeout: 60_000
+}, async (t) => {
+  const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-image-history-'));
+  const socketDirectory = path.join(directory, '.colima', 'default');
+  fs.mkdirSync(socketDirectory, { recursive: true });
+  const imageId = `sha256:${'a'.repeat(64)}`;
+  const otherImageId = `sha256:${'b'.repeat(64)}`;
+  let localImages = [
+    { Id: imageId, RepoTags: ['app:latest'], Created: 1700000000, Size: 1024 },
+    { Id: otherImageId, RepoTags: ['other:latest'], Created: 1700000000, Size: 512 },
+    ...Array.from({ length: 130 }, (_, index) => ({
+      Id: `sha256:${(index + 1).toString(16).padStart(64, '0')}`,
+      RepoTags: [`fixture-${index}:${index === 112 ? 'special-needle-v3' : 'stable'}`],
+      Created: 1700000000,
+      Size: 512
+    }))
+  ];
+  const deletedImages: string[] = [];
+  let failDelete = false;
+  const pulls: { repository: string | null; tag: string | null; auth: string | string[] | undefined }[] = [];
+  let pullMode: 'hold' | 'error' | 'success' = 'hold';
+  const pendingPull: { response: http.ServerResponse | null } = { response: null };
+  let containerCreates = 0;
+  const historyCommand = `RUN echo '${'x'.repeat(500)}' && echo '<script>alert(1)</script>'\nsecond line`;
+  const history = [{ Created: 1700000000, CreatedBy: historyCommand, Size: 1024 }, { Created: 0, CreatedBy: '', Size: 0 }];
+  const historyRequests: string[] = [];
+  const pendingHistory: { response: http.ServerResponse | null } = { response: null };
+  let historyMode: 'normal' | 'empty' | 'error' | 'slow' = 'normal';
+  let failInspect = false;
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url ?? '', 'http://localhost');
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'DELETE' && url.pathname.includes('/images/')) {
+      if (failDelete) {
+        response.writeHead(409);
+        response.end(JSON.stringify({ message: 'fixture image delete conflict' }));
+        return;
+      }
+      const reference = decodeURIComponent(url.pathname.slice(url.pathname.indexOf('/images/') + '/images/'.length));
+      deletedImages.push(reference);
+      localImages = localImages.filter((image) => !image.RepoTags.includes(reference));
+      response.end(JSON.stringify([{ Untagged: reference }]));
+    } else if (url.pathname.endsWith('/images/search')) {
+      response.end(JSON.stringify([
+        { name: 'library/nginx', description: 'Web server', is_official: true, star_count: 42 },
+        { name: 'library/alpine' }, { name: 'library/slow' }, { name: 'library/busybox' }
+      ]));
+    } else if (url.pathname.endsWith('/images/create')) {
+      const repository = url.searchParams.get('fromImage');
+      const tag = url.searchParams.get('tag');
+      pulls.push({ repository, tag, auth: request.headers['x-registry-auth'] });
+      if (pullMode === 'error') {
+        response.end('{"errorDetail":{"message":"fixture pull failure"}}\n');
+      } else {
+        localImages.push({
+          Id: `sha256:${(1000 + pulls.length).toString(16).padStart(64, '0')}`,
+          RepoTags: [`${repository?.replace(/^docker.io\//, '')}:${tag}`],
+          Created: 1700000000,
+          Size: 512
+        });
+        if (pullMode === 'hold') {
+          response.write('{"status":"Downloading","id":"fixture-layer","progressDetail":{"current":25,"total":100}}\n');
+          pendingPull.response = response;
+        } else {
+          response.end('{"status":"Downloaded"}\n');
+        }
+      }
+    } else if (url.pathname.endsWith('/containers/create')) {
+      containerCreates++;
+      response.writeHead(500);
+      response.end(JSON.stringify({ message: 'unexpected container creation' }));
+    } else if (url.pathname.endsWith('/images/json')) {
+      response.end(JSON.stringify(localImages));
+    } else if (url.pathname.endsWith('/containers/json')) {
+      response.end('[]');
+    } else if (url.pathname.endsWith('/info')) {
+      response.end(JSON.stringify({ NCPU: 2, MemTotal: 1048576 }));
+    } else if (url.pathname.endsWith('/history')) {
+      historyRequests.push(decodeURIComponent(url.pathname));
+      if (historyMode === 'error') {
+        response.writeHead(500);
+        response.end(JSON.stringify({ message: 'fixture history failure' }));
+      } else if (historyMode === 'slow') {
+        pendingHistory.response = response;
+      } else {
+        response.end(JSON.stringify(historyMode === 'empty' ? [] : history));
+      }
+    } else if (url.pathname.includes('/images/') && url.pathname.endsWith('/json')) {
+      const selectedId = decodeURIComponent(url.pathname).includes(otherImageId) ? otherImageId : imageId;
+      response.writeHead(failInspect ? 500 : 200);
+      response.end(JSON.stringify(failInspect
+        ? { message: 'fixture inspection failure' }
+        : { Id: selectedId, RepoTags: [selectedId === imageId ? 'app:latest' : 'other:latest'], Created: '2026-01-01T00:00:00Z', Os: 'linux', Architecture: 'arm64', Size: 1024 }));
+    } else {
+      response.writeHead(404);
+      response.end(JSON.stringify({ message: 'not found' }));
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(path.join(socketDirectory, 'docker.sock'), resolve);
+  });
+  const executable: string = require('electron');
+  const environment: NodeJS.ProcessEnv = {
+    ...process.env, HOME: directory, COLIMA_TEST_DISABLE_SINGLE_INSTANCE: '1',
+    PATH: `${path.join(root, 'test', 'fixtures')}${path.delimiter}${process.env.PATH}`,
+    FAKE_COLIMA_LIST: '{"name":"default","status":"Running","cpus":2}\n'
+  };
+  delete environment.FAKE_COLIMA_ERROR;
+  const child = spawn(executable, [path.join(root, 'test', 'fixtures', 'hub-tags-entry.cjs'), `--user-data-dir=${path.join(directory, 'profile')}`, '--remote-debugging-port=0'], {
+    cwd: root, env: environment, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let output = '';
+  child.stdout.on('data', (data: Buffer) => { output += data.toString(); });
+  child.stderr.on('data', (data: Buffer) => { output += data.toString(); });
+  t.after(async () => {
+    pendingHistory.response?.destroy();
+    pendingPull.response?.destroy();
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await waitForExit(child);
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const window = await connectToWindow(child, () => output);
+  t.after(() => window.socket.close());
+  await window.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#nav-images')"), 'navigation');
+  await changeLanguage(window, 'en-US');
+  await window.evaluate("document.querySelector('#nav-images').click()");
+  const openImage = (name: string) => window.evaluate(`document.querySelector(${JSON.stringify(`[aria-label="Image details ${name}:latest"]`)}).click()`);
+  const closeImage = () => window.evaluate("document.querySelector('[role=dialog] button').click()");
+  await waitFor(() => window.evaluate<boolean>('!!document.querySelector(\'[aria-label="Image details app:latest"]:not(:disabled)\')'), 'local image list');
+  assert.equal(await window.evaluate<number>("document.querySelectorAll('#image-rows tr').length"), 132);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#local-images-panel .bulk-actions, #local-images-panel table input[type=checkbox]')"), false);
+  const searchImages = (value: string) => window.evaluate(`(() => {
+    const input = document.querySelector('#image-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await searchImages('  NEEDLE-V3  ');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#image-rows').textContent")).includes('fixture-112'), 'tag search');
+  assert.equal(await window.evaluate<number>("document.querySelectorAll('#image-rows tr').length"), 1);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#local-images-panel .bulk-actions, #local-images-panel table input[type=checkbox]')"), false);
+  await searchImages('no-such-tag');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#image-rows').textContent")).includes('No images match'), 'empty image search');
+  assert.equal(await window.evaluate<number>("document.querySelector('#image-rows .empty-state').colSpan"), await window.evaluate<number>("document.querySelectorAll('#local-images-panel thead th').length"));
+  await searchImages('needle-v3');
+  await waitFor(() => window.evaluate<boolean>('!!document.querySelector(\'[aria-label="Delete fixture-112:special-needle-v3"]\')'), 'image tag result');
+  await window.evaluate('document.querySelector(\'[aria-label="Delete fixture-112:special-needle-v3"]\').click()');
+  assert.match(await window.evaluate<string>("document.querySelector('[role=alertdialog]').textContent"), /fixture-112:special-needle-v3/);
+  await window.evaluate("document.querySelector('[role=alertdialog] .button').click()");
+  assert.equal(deletedImages.length, 0);
+  failDelete = true;
+  await window.evaluate('document.querySelector(\'[aria-label="Delete fixture-112:special-needle-v3"]\').click()');
+  await window.evaluate("document.querySelector('[role=alertdialog] .button-danger').click()");
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#images [role=alert]')?.textContent || ''")).includes('fixture image delete conflict'), 'image deletion error');
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('#refresh-images').disabled"), 'failed image deletion refresh');
+  assert.equal(deletedImages.length, 0);
+  failDelete = false;
+  await window.evaluate('document.querySelector(\'[aria-label="Delete fixture-112:special-needle-v3"]\').click()');
+  await window.evaluate("document.querySelector('[role=alertdialog] .button-danger').click()");
+  await waitFor(() => deletedImages.includes('fixture-112:special-needle-v3'), 'individual image deletion');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#images [role=status]')?.textContent || ''")).includes('Image or tag deleted'), 'individual image deletion notice');
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('#refresh-images').disabled"), 'image deletion refresh');
+  await searchImages('');
+  await waitFor(() => window.evaluate<boolean>("document.querySelectorAll('#image-rows tr').length === 131"), 'restored image list');
+  await openImage('app');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.image-history-list pre')?.textContent || ''")) === historyCommand, 'image build history');
+  assert.equal(historyRequests[0], `/images/${imageId}/history`);
+  assert.match(await window.evaluate<string>("document.querySelector('[role=dialog]').textContent"), /linux\/arm64/);
+  assert.equal(await window.evaluate<number>("document.querySelectorAll('.image-history-list li').length"), 2);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('.image-history-list script')"), false);
+  assert.ok(await window.evaluate<boolean>("document.querySelector('.image-history-list').scrollWidth <= document.querySelector('.image-history-list').clientWidth"));
+  await closeImage();
+  await waitFor(() => window.evaluate<boolean>('document.activeElement?.getAttribute("aria-label") === "Image details app:latest"'), 'image dialog focus restoration');
+  historyMode = 'empty';
+  await openImage('app');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.image-history')?.textContent || ''")).includes('No build history is available'), 'empty image build history');
+  await closeImage();
+  historyMode = 'error';
+  await openImage('app');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.image-history [role=alert]')?.textContent || ''")).includes('fixture history failure'), 'image build history error');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('[role=dialog]').textContent")).includes('linux/arm64'), 'image details after history error');
+  await closeImage();
+  historyMode = 'slow';
+  const previousHistoryRequests = historyRequests.length;
+  await openImage('app');
+  await waitFor(() => historyRequests.length > previousHistoryRequests, 'delayed image build history');
+  assert.match(await window.evaluate<string>("document.querySelector('.image-history').textContent"), /Loading build history/);
+  await closeImage();
+  historyMode = 'empty';
+  await openImage('other');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.image-history')?.textContent || ''")).includes('No build history is available'), 'other image build history');
+  assert.equal(historyRequests.at(-1), `/images/${otherImageId}/history`);
+  const delayedResponse = pendingHistory.response;
+  assert.ok(delayedResponse);
+  delayedResponse.end(JSON.stringify(history));
+  pendingHistory.response = null;
+  await delay(100);
+  assert.doesNotMatch(await window.evaluate<string>("document.querySelector('.image-history').textContent"), /second line/);
+  await closeImage();
+  failInspect = true;
+  await openImage('app');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#images [role=alert]')?.textContent || ''")).includes('fixture inspection failure'), 'image details error');
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('[role=dialog]')"), false);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#pull-image.button-primary:not(:disabled)')"), true);
+  await window.send('Emulation.setDeviceMetricsOverride', { width: 620, height: 560, deviceScaleFactor: 1, mobile: false });
+  assert.equal(await window.evaluate<boolean>(`(() => {
+    const heading = document.querySelector('#images .section-heading');
+    const title = heading.firstElementChild.getBoundingClientRect();
+    const button = document.querySelector('#pull-image').getBoundingClientRect();
+    return title.right <= button.left && button.right <= heading.getBoundingClientRect().right;
+  })()`), true);
+  await window.evaluate("document.querySelector('#pull-image').click()");
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#pull-image-submit').disabled"), true);
+  assert.equal(await window.evaluate<boolean>(`(() => {
+    const dialog = document.querySelector('.pull-image-dialog').getBoundingClientRect();
+    const buttons = [...document.querySelectorAll('.pull-image-dialog .dialog-actions button')];
+    return dialog.top >= 0 && dialog.bottom <= innerHeight && buttons.every((button) => {
+      const bounds = button.getBoundingClientRect();
+      return bounds.top >= dialog.top && bounds.bottom <= dialog.bottom;
+    });
+  })()`), true);
+  await window.send('Emulation.clearDeviceMetricsOverride');
+  const getPullDialogBounds = () => window.evaluate<{ width: number; height: number; top: number; left: number }>(`(() => {
+    const { width, height, top, left } = document.querySelector('.pull-image-dialog').getBoundingClientRect();
+    return { width, height, top, left };
+  })()`);
+  const pullDialogBounds = await getPullDialogBounds();
+  await window.evaluate(`(() => {
+    const input = document.querySelector('#pull-hub-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'nginx');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#pull-hub-search-button').click();
+  })()`);
+  await waitFor(() => window.evaluate<boolean>('!!document.querySelector(\'[name="pull-hub-image"][value="library/nginx"]\')'), 'pull image search');
+  assert.deepEqual(await getPullDialogBounds(), pullDialogBounds);
+  await window.evaluate('document.querySelector(\'[name="pull-hub-image"][value="library/slow"]\').click()');
+  await window.evaluate('document.querySelector(\'[name="pull-hub-image"][value="library/alpine"]\').click()');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#pull-hub-tag')?.value === '3.20'"), 'pull tags without latest');
+  await delay(400);
+  assert.equal(await window.evaluate("document.querySelector('#pull-hub-tag').value"), '3.20');
+  await window.evaluate('document.querySelector(\'[name="pull-hub-image"][value="library/busybox"]\').click()');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.pull-image-dialog .create-error')?.textContent || ''")).includes('HTTP 429'), 'pull tag error');
+  assert.deepEqual(await getPullDialogBounds(), pullDialogBounds);
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#pull-image-submit').disabled"), true);
+  await window.evaluate("document.querySelector('.pull-image-dialog .create-error .text-button').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#pull-hub-tag')?.value === 'latest'"), 'pull tag retry');
+  await window.evaluate('document.querySelector(\'[name="pull-hub-image"][value="library/nginx"]\').click()');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#pull-hub-tag')?.options.length === 3"), 'pull image tags');
+  await window.evaluate("document.querySelector('.pull-image-dialog .hub-tags-button').click()");
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.pull-image-dialog .create-error')?.textContent || ''")).includes('HTTP 429'), 'additional pull tag error');
+  await window.evaluate("document.querySelector('.pull-image-dialog .create-error .text-button').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#pull-hub-tag')?.options.length === 5"), 'additional pull tags');
+  assert.deepEqual(await window.evaluate<string[]>("[...document.querySelector('#pull-hub-tag').options].map(option => option.value)"), ['latest', '1.27', '1.26', '1.25', '1.24']);
+  await window.evaluate(`(() => {
+    const tag = document.querySelector('#pull-hub-tag');
+    tag.value = '1.25';
+    tag.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#pull-image-submit').click();
+  })()`);
+  await waitFor(() => pendingPull.response !== null, 'public image pull');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-detail')?.textContent || ''")).includes('Downloading'), 'public pull progress');
+  assert.equal(await window.evaluate<boolean>("document.querySelector('.app-content').inert"), true);
+  assert.equal(await window.evaluate<number>("document.querySelector('.operation-bar').value"), 25);
+  assert.equal((await window.evaluate<{ error: { key: string } }>("window.desktop.selectProfile('default')")).error.key, 'errorBusy');
+  assert.deepEqual(pulls[0], { repository: 'docker.io/library/nginx', tag: '1.25', auth: undefined });
+  assert.equal(containerCreates, 0);
+  const pullResponse = pendingPull.response;
+  assert.ok(pullResponse);
+  pullResponse.end('{"status":"Downloaded"}\n');
+  pendingPull.response = null;
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('#pull-image-title')"), 'completed public pull');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#image-rows').textContent")).includes('library/nginx'), 'pulled image in local list');
+  assert.match(await window.evaluate<string>("document.querySelector('#images [role=status]').textContent"), /library\/nginx:1\.25/);
+  await window.evaluate("document.querySelector('#my-hub-tab').click(); document.querySelector('#pull-image').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#pull-hub-manual')"), 'manual pull dialog');
+  await window.evaluate("document.querySelector('#pull-hub-manual').click()");
+  const setPullInput = (selector: string, value: string) => window.evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)});
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await setPullInput('#pull-hub-manual-repository', '../invalid');
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#pull-image-submit').disabled"), true);
+  await setPullInput('#pull-hub-manual-repository', 'nginx');
+  await setPullInput('#pull-hub-manual-tag', '../invalid');
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#pull-image-submit').disabled"), true);
+  await setPullInput('#pull-hub-manual-tag', 'dev-v1');
+  pullMode = 'error';
+  await window.evaluate("document.querySelector('#pull-image-submit').click()");
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.pull-image-dialog [role=alert]')?.textContent || ''")).includes('fixture pull failure'), 'public pull error');
+  assert.equal(await window.evaluate<string>("document.querySelector('#pull-hub-manual-tag').value"), 'dev-v1');
+  assert.equal(containerCreates, 0);
+  pullMode = 'success';
+  await window.evaluate("document.querySelector('#pull-image-submit').click()");
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('#pull-image-title')"), 'manual public pull');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#local-images-tab').getAttribute('aria-selected') === 'true'"), 'local images after pull');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#image-rows').textContent")).includes('dev-v1'), 'manually pulled image');
+  assert.deepEqual(pulls.slice(1), [
+    { repository: 'docker.io/nginx', tag: 'dev-v1', auth: undefined },
+    { repository: 'docker.io/nginx', tag: 'dev-v1', auth: undefined }
+  ]);
+  assert.equal(containerCreates, 0);
+  await window.evaluate("document.querySelector('#pull-image').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('.pull-image-dialog')"), 'pull dialog');
+  await window.evaluate("document.querySelector('.pull-image-dialog .dialog-actions .button').click()");
+  await waitFor(() => window.evaluate<boolean>("document.activeElement?.id === 'pull-image'"), 'pull dialog focus restoration');
+});
+
 test('Electron displays containers and reports Docker errors', {
   skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
   timeout: 60_000
@@ -2157,6 +2489,8 @@ test('Electron displays containers and reports Docker errors', {
         precpu_stats: { cpu_usage: { total_usage: 100 }, system_cpu_usage: 1000 },
         memory_stats: { usage: 200, stats: { inactive_file: 50 } }
       }));
+    } else if (url.pathname.endsWith('/history')) {
+      response.end('[]');
     } else if (url.pathname.includes('/images/') && url.pathname.endsWith('/json')) {
       response.end(JSON.stringify({ Id: decodeURIComponent(url.pathname).includes('docker.io/') ? imageId : 'sha256:image', RepoTags: ['nginx:latest'], Created: '2026-01-01T00:00:00Z', Os: 'linux', Architecture: 'arm64', Size: 512 }));
     } else if (url.pathname.endsWith('/json')) {
@@ -2881,21 +3215,23 @@ test('Electron displays containers and reports Docker errors', {
   await waitFor(() => operations.includes(`start:${createdId}`), 'image run');
   assert.ok(operations.includes('create:new-container'));
   await waitFor(async () => !(await window.evaluate<boolean>("document.querySelector('#refresh-images').disabled")), 'image run refresh');
-  await window.evaluate('document.querySelector(\'[aria-label="Select all filtered images"]\').click()');
-  await window.evaluate("document.querySelector('#images .bulk-actions .danger').click()");
-  assert.match(await window.evaluate<string>("document.querySelector('[role=alertdialog]').textContent"), /app:latest.*app:v1/);
+  await window.evaluate('document.querySelector(\'[aria-label="Delete localhost:5000/app:v1"]\').click()');
+  assert.match(await window.evaluate<string>("document.querySelector('[role=alertdialog]').textContent"), /app:v1/);
   await window.evaluate("document.querySelector('[role=alertdialog] .button').click()");
   assert.equal(operations.filter((operation) => operation.startsWith('delete-image:')).length, 0);
   failImageDelete = true;
-  await window.evaluate("document.querySelector('#images .bulk-actions .danger').click()");
+  await window.evaluate('document.querySelector(\'[aria-label="Delete localhost:5000/app:v1"]\').click()');
   await window.evaluate("document.querySelector('[role=alertdialog] .button-danger').click()");
   await waitFor(async () => (await window.evaluate<string>("document.querySelector('#images [role=alert]')?.textContent || ''")).includes('fixture image delete conflict'), 'image delete conflict');
-  assert.match(await window.evaluate<string>("document.querySelector('#images [role=status]').textContent"), /Deleted 1 image tags/);
-  await waitFor(async () => !(await window.evaluate<boolean>("document.querySelector('#refresh-images').disabled")), 'partial image delete refresh');
+  await waitFor(async () => !(await window.evaluate<boolean>("document.querySelector('#refresh-images').disabled")), 'failed image delete refresh');
   failImageDelete = false;
-  await window.evaluate("document.querySelector('#images .bulk-actions .danger').click()");
+  await window.evaluate('document.querySelector(\'[aria-label="Delete localhost:5000/app:v1"]\').click()');
   await window.evaluate("document.querySelector('[role=alertdialog] .button-danger').click()");
-  await waitFor(() => operations.filter((operation) => operation.startsWith('delete-image:')).length === 2, 'filtered image deletion');
+  await waitFor(() => operations.includes('delete-image:localhost:5000/app:v1'), 'image tag deletion');
+  await waitFor(async () => !(await window.evaluate<boolean>("document.querySelector('#refresh-images').disabled")), 'image tag delete refresh');
+  await window.evaluate('document.querySelector(\'[aria-label="Delete localhost:5000/app:latest"]\').click()');
+  await window.evaluate("document.querySelector('[role=alertdialog] .button-danger').click()");
+  await waitFor(() => operations.filter((operation) => operation.startsWith('delete-image:')).length === 2, 'individual image deletion');
   await waitFor(async () => !(await window.evaluate<boolean>("document.querySelector('#refresh-images').disabled")), 'image delete refresh');
   assert.deepEqual(images.map((image) => image.Id), [otherImageId]);
   fail = true;
@@ -3152,6 +3488,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
   const commandLog = path.join(directory, 'colima.log');
   const dockerLog = path.join(directory, 'docker.log');
   const servers: http.Server[] = [];
+  const profilePulls: string[] = [];
   let child: ChildProcess | undefined;
   t.after(async () => {
     if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
@@ -3183,6 +3520,9 @@ test('Electron isolates local instance data and safely creates and deletes profi
           ? [{ Id: id, ImageID: `sha256:${id}`, Names: [`/${name}-container`], Image: 'nginx:latest',
             State: 'running', Status: 'Up', Labels: {}, Ports: [], Mounts: [] }]
           : []));
+      } else if (url.pathname.endsWith('/images/create')) {
+        profilePulls.push(`${name}:${url.searchParams.get('fromImage')}:${url.searchParams.get('tag')}`);
+        response.end('{"status":"Downloaded"}\n');
       } else if (url.pathname.endsWith('/images/json')) {
         response.end(JSON.stringify([{ Id: `sha256:${id}`, RepoTags: [`${name}:latest`], Created: 1700000000, Size: 100 }]));
       } else if (url.pathname.endsWith('/volumes')) {
@@ -3267,6 +3607,8 @@ test('Electron isolates local instance data and safely creates and deletes profi
   await select('dev');
   await waitFor(async () => (await window.evaluate<string>("document.querySelector('#container-rows').textContent")).includes('dev-container'), 'dev containers');
   assert.doesNotMatch(await window.evaluate<string>("document.querySelector('#container-rows').textContent"), /default-container/);
+  assert.equal((await window.evaluate<{ error?: unknown }>("window.desktop.pullPublicHubImage('nginx', 'v1')")).error, undefined);
+  assert.deepEqual(profilePulls, ['dev:docker.io/nginx:v1']);
   const details = await window.evaluate<{ images: string[]; volumes: string[]; cpu: number }>(`(async () => {
     const images = await window.desktop.listImages();
     const volumes = await window.desktop.listVolumes();

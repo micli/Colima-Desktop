@@ -79,7 +79,10 @@ test('stops every running profile and reports failed or unknown statuses', async
     { name: 'stopped', status: 'Stopped' }, { name: 'broken', status: 'Broken' }
   ].map((item) => JSON.stringify(item)).join('\n');
   const options = { ...environment, FAKE_COLIMA_LOG: log, FAKE_COLIMA_LIST: list };
-  await createColima({ executable, environment: options }).stopAll();
+  const progress: string[] = [];
+  await createColima({ executable, environment: { ...options, FAKE_COLIMA_PROGRESS: 'stopping' } })
+    .stopAll((profile, detail) => { progress.push(`${profile}:${detail}`); });
+  assert.deepEqual(progress, ['default:', 'default:stopping', 'dev:', 'dev:stopping']);
   let commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(commands.filter((command) => command.args[0] === 'stop').map((command) => command.args[1]).sort(),
     ['--profile=default', '--profile=dev']);

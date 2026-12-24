@@ -350,6 +350,11 @@ test('lists image tags and usage, starts containers, and removes only the reques
   const containerId = 'c'.repeat(64);
   const requests: { method: string | undefined; url: URL; body: string }[] = [];
   let failStart = false;
+  let history: unknown = [
+    { Created: 1700000000, CreatedBy: 'RUN echo hello\nand more', Size: 1024 },
+    { Created: 0, CreatedBy: '', Size: 0 }
+  ];
+  let failHistory = false;
   const server = http.createServer((request, response) => {
     let body = '';
     request.on('data', (chunk: Buffer) => { body += chunk.toString(); });
@@ -372,6 +377,9 @@ test('lists image tags and usage, starts containers, and removes only the reques
         response.end(failStart ? JSON.stringify({ message: 'start failed' }) : undefined);
       } else if (request.method === 'DELETE') {
         response.end(JSON.stringify([{ Untagged: 'localhost:5000/team/app:v1' }]));
+      } else if (url.pathname.endsWith('/history')) {
+        response.writeHead(failHistory ? 500 : 200);
+        response.end(JSON.stringify(failHistory ? { message: 'history unavailable' } : history));
       } else if (url.pathname.includes('/images/') && url.pathname.endsWith('/json')) {
         response.end(JSON.stringify({ Id: first, RepoTags: ['localhost:5000/team/app:latest'], Created: '2026-01-01', Os: 'linux', Architecture: 'arm64', Size: 200 }));
       } else {
@@ -397,6 +405,18 @@ test('lists image tags and usage, starts containers, and removes only the reques
     { id: second, reference: null, created: 50, size: 25, inUse: false }
   ]);
   assert.equal((await docker.inspectImage(first)).architecture, 'arm64');
+  assert.deepEqual(await docker.imageHistory(first), [
+    { created: 1700000000, createdBy: 'RUN echo hello\nand more', size: 1024 },
+    { created: 0, createdBy: '', size: 0 }
+  ]);
+  assert.ok(requests.some((request) => decodeURIComponent(request.url.pathname) === `/images/${first}/history`));
+  history = [];
+  assert.deepEqual(await docker.imageHistory(first), []);
+  history = [{ Created: 1, CreatedBy: 'RUN test', Size: 'invalid' }];
+  await assert.rejects(docker.imageHistory(first), /Invalid Docker image history entry/);
+  failHistory = true;
+  await assert.rejects(docker.imageHistory(first), /history unavailable/);
+  await assert.rejects(docker.imageHistory('../containers/json'), /Invalid image ID/);
   await docker.runImage(first, 'my-container');
   const create = requests.find((request) => request.url.pathname.endsWith('/containers/create'));
   assert.equal(create?.url.searchParams.get('name'), 'my-container');

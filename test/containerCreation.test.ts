@@ -96,14 +96,14 @@ test('generates shell-safe Docker commands for the submitted container settings'
 test('searches Docker Hub and creates containers from local or pulled images', async (t) => {
   const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-create-test-'));
   const socketPath = path.join(directory, 'docker.sock');
-  const requests: { method: string | undefined; url: URL; body: string }[] = [];
+  const requests: { method: string | undefined; url: URL; body: string; auth: string | string[] | undefined }[] = [];
   let mode: 'ok' | 'many' | 'search-error' | 'pull-error' | 'malformed' | 'empty' | 'start-error' = 'ok';
   const server = http.createServer((incoming, response) => {
     let body = '';
     incoming.on('data', (chunk: Buffer) => { body += chunk.toString(); });
     incoming.on('end', () => {
       const url = new URL(incoming.url ?? '', 'http://localhost');
-      requests.push({ method: incoming.method, url, body });
+      requests.push({ method: incoming.method, url, body, auth: incoming.headers['x-registry-auth'] });
       response.setHeader('Content-Type', 'application/json');
       if (url.pathname.endsWith('/images/search')) {
         if (mode === 'search-error') response.writeHead(500);
@@ -185,6 +185,27 @@ test('searches Docker Hub and creates containers from local or pulled images', a
   });
   assert.ok(!requests.some((entry) => entry.url.pathname.endsWith('/images/create')));
 
+  const publicProgress: ContainerPullProgress[] = [];
+  const beforePublicCreate = requests.filter((entry) => entry.url.pathname.endsWith('/containers/create')).length;
+  await docker.pullPublicHubImage('nginx', 'custom', (detail) => publicProgress.push(detail));
+  const publicPull = requests.filter((entry) => entry.url.pathname.endsWith('/images/create')).at(-1);
+  assert.equal(publicPull?.url.searchParams.get('fromImage'), 'docker.io/nginx');
+  assert.equal(publicPull?.url.searchParams.get('tag'), 'custom');
+  assert.equal(publicPull?.auth, undefined);
+  assert.deepEqual(publicProgress, [
+    { status: 'Downloading', layer: 'layer-1', current: 25, total: 100 },
+    { status: 'Extracting', layer: 'layer-1' }
+  ]);
+  assert.equal(requests.filter((entry) => entry.url.pathname.endsWith('/containers/create')).length, beforePublicCreate);
+  const afterPublicPull = requests.length;
+  await assert.rejects(docker.pullPublicHubImage('../nginx', 'latest'), /invalidCreateImage/);
+  await assert.rejects(docker.pullPublicHubImage('nginx', '../tag'), /invalidCreateImage/);
+  assert.equal(requests.length, afterPublicPull);
+  mode = 'pull-error';
+  await assert.rejects(docker.pullPublicHubImage('nginx', 'latest'), /pull denied/);
+  assert.equal(requests.filter((entry) => entry.url.pathname.endsWith('/containers/create')).length, beforePublicCreate);
+  mode = 'ok';
+
   const remote: ContainerCreateRequest = { ...request(), image: { source: 'hub', repository: 'library/nginx', tag: '1.25' }, start: true };
   const remoteStages: ContainerCreateStage[] = [];
   const pullProgress: ContainerPullProgress[] = [];
@@ -197,7 +218,7 @@ test('searches Docker Hub and creates containers from local or pulled images', a
     { status: 'Downloading', layer: 'layer-1', current: 25, total: 100 },
     { status: 'Extracting', layer: 'layer-1' }
   ]);
-  const pull = requests.find((entry) => entry.url.pathname.endsWith('/images/create'));
+  const pull = requests.filter((entry) => entry.url.pathname.endsWith('/images/create')).at(-1);
   assert.equal(pull?.url.searchParams.get('fromImage'), 'docker.io/library/nginx');
   assert.equal(pull?.url.searchParams.get('tag'), '1.25');
   const remoteCreate = requests.filter((entry) => entry.url.pathname.endsWith('/containers/create')).at(-1);

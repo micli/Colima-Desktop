@@ -1,20 +1,21 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
-import type { ColimaResult, ContainerImage, DesktopBridge, ImageSummary, LocalizedMessage } from '../../types';
+import type { ColimaResult, ContainerImage, DesktopBridge, ImageHistoryEntry, ImageSummary, LocalizedMessage } from '../../types';
 import { formatBytes, relativeTime } from './format';
 import { filterImages, imageKey, imageName, imageTotals } from './imageUtils';
 import type { ImageFilter } from './imageUtils';
 import { Icon } from './icons';
 import { BridgeError, dialogKeys, localizedError, tabListKeys, unwrap, useDismissableDetails } from './uiUtils';
 import { MyHub } from './MyHub';
+import { PullImage } from './PullImage';
 
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
 type Column = 'tag' | 'id' | 'created' | 'size';
 type Dialog =
   | { kind: 'run'; image: ImageSummary }
-  | { kind: 'delete'; images: ImageSummary[] }
-  | { kind: 'details'; image: ImageSummary; details: ContainerImage | null };
+  | { kind: 'delete'; image: ImageSummary }
+  | { kind: 'details'; image: ImageSummary; details: ContainerImage | null; history: ImageHistoryEntry[] | null; historyError: LocalizedMessage | null };
 
 const columns: { id: Column; label: TranslationKey }[] = [
   { id: 'tag', label: 'imageTag' },
@@ -37,9 +38,10 @@ interface Props {
   hubAccount: string | null;
   onHubSignIn(): void;
   pullHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
+  pullPublicHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
 }
 
-export function Images({ t, locale, bridge, available, loading, stopped, busy, onScopeLock, runImage: runSelectedImage, onContainerChanged, hubAccount, onHubSignIn, pullHubImage }: Props) {
+export function Images({ t, locale, bridge, available, loading, stopped, busy, onScopeLock, runImage: runSelectedImage, onContainerChanged, hubAccount, onHubSignIn, pullHubImage, pullPublicHubImage }: Props) {
   const columnPicker = useDismissableDetails();
   const [images, setImages] = useState<ImageSummary[] | null>(null);
   const [loadingImages, setLoadingImages] = useState(false);
@@ -51,9 +53,9 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'local' | 'hub'>('local');
   const [filter, setFilter] = useState<ImageFilter>('all');
-  const [selected, setSelected] = useState<string[]>([]);
   const [visibleColumns, setVisibleColumns] = useState<Column[]>(columns.map((column) => column.id));
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [pullOpen, setPullOpen] = useState(false);
   const [containerName, setContainerName] = useState('');
   const mounted = useRef(false);
   const active = useRef(false);
@@ -62,6 +64,7 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
   const workingRef = useRef(false);
   const refreshing = useRef(false);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const pullButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     mounted.current = true;
@@ -97,8 +100,8 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
       setImages(null);
       setLoadError(null);
       setLastRefresh(null);
-      setSelected([]);
       setDialog(null);
+      setPullOpen(false);
       return;
     }
     void refresh();
@@ -116,19 +119,18 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
 
   const all = available ? images ?? [] : [];
   const filtered = filterImages(all, query, filter);
-  const chosen = filtered.filter((image) => selected.includes(imageKey(image)));
   const totals = imageTotals(all);
   const disabled = busy || working || loadingImages || !available;
-
-  useEffect(() => {
-    const visible = new Set(filterImages(images ?? [], query, filter).map(imageKey));
-    setSelected((previous) => previous.filter((key) => visible.has(key)));
-  }, [images, query, filter]);
 
   function closeDialog() {
     detailsRequest.current++;
     setDialog(null);
     window.requestAnimationFrame(() => returnFocus.current?.focus());
+  }
+
+  function closePull() {
+    setPullOpen(false);
+    window.requestAnimationFrame(() => pullButton.current?.focus());
   }
 
   function openDialog(next: Dialog, target: HTMLElement) {
@@ -138,20 +140,27 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
     setDialog(next);
   }
 
-  function setChecked(targets: ImageSummary[], checked: boolean) {
-    const keys = new Set(targets.map(imageKey));
-    setSelected((previous) => checked
-      ? [...new Set([...previous, ...keys])]
-      : previous.filter((key) => !keys.has(key)));
-  }
-
   async function showDetails(image: ImageSummary, target: HTMLElement) {
-    openDialog({ kind: 'details', image, details: null }, target);
+    openDialog({ kind: 'details', image, details: null, history: null, historyError: null }, target);
     const current = ++detailsRequest.current;
     try {
       if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
+      void (async () => {
+        try {
+          const history = unwrap(await bridge.imageHistory(image.id));
+          if (active.current && current === detailsRequest.current) {
+            setDialog((previous) => previous?.kind === 'details' ? { ...previous, history } : previous);
+          }
+        } catch (error) {
+          if (active.current && current === detailsRequest.current) {
+            setDialog((previous) => previous?.kind === 'details' ? { ...previous, historyError: localizedError(error) } : previous);
+          }
+        }
+      })();
       const details = unwrap(await bridge.inspectImage(image.id));
-      if (active.current && current === detailsRequest.current) setDialog({ kind: 'details', image, details });
+      if (active.current && current === detailsRequest.current) {
+        setDialog((previous) => previous?.kind === 'details' ? { ...previous, details } : previous);
+      }
     } catch (error) {
       if (active.current && current === detailsRequest.current) {
         closeDialog();
@@ -181,8 +190,8 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
     }
   }
 
-  async function deleteImages(targets: ImageSummary[]) {
-    if (workingRef.current || busy || !targets.length) return;
+  async function deleteImage(image: ImageSummary) {
+    if (workingRef.current || busy) return;
     workingRef.current = true;
     onScopeLock(true);
     request.current++;
@@ -190,18 +199,15 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
     setActionError(null);
     setNotice(null);
     closeDialog();
-    let completed = 0;
+    let completed = false;
     try {
       if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
-      for (const image of targets) {
-        unwrap(await bridge.removeImage({ id: image.id, reference: image.reference }));
-        completed++;
-        if (active.current) setSelected((previous) => previous.filter((key) => key !== imageKey(image)));
-      }
+      unwrap(await bridge.removeImage({ id: image.id, reference: image.reference }));
+      completed = true;
     } catch (error) {
       if (active.current) setActionError(localizedError(error));
     } finally {
-      if (active.current && completed) setNotice({ key: 'imageDeleteComplete', parameters: { count: completed } });
+      if (active.current && completed) setNotice({ key: 'imageDeleteComplete', parameters: {} });
       if (active.current) await refresh();
       workingRef.current = false;
       if (mounted.current) setWorking(false);
@@ -213,6 +219,8 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
   return <section id="images" className="instances-section">
     <div className="section-heading">
       <div><h1>{t('images')}</h1><p>{t('imagesDescription')}</p></div>
+      <button id="pull-image" ref={pullButton} className="button button-primary" type="button" disabled={busy || working || !available}
+        onClick={() => { setNotice(null); setActionError(null); setPullOpen(true); }}><Icon name="download" /><span>{t('pullImage')}</span></button>
     </div>
     <div className="image-tabs" role="tablist" aria-label={t('images')} onKeyDown={tabListKeys}>
       <button id="local-images-tab" role="tab" aria-selected={tab === 'local'} aria-controls="local-images-panel" tabIndex={tab === 'local' ? 0 : -1}
@@ -252,27 +260,20 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
         {columns.map((column) => <label key={column.id}><input type="checkbox" checked={visibleColumns.includes(column.id)} onChange={(event) => setVisibleColumns(event.currentTarget.checked ? [...visibleColumns, column.id] : visibleColumns.filter((id) => id !== column.id))} />{t(column.label)}</label>)}
       </div></details>
     </div>
-    {chosen.length > 0 && <div className="bulk-actions"><span>{t('selectedImages', { count: chosen.length })}</span>
-      <button className="row-action danger" type="button" disabled={disabled} onClick={(event) => openDialog({ kind: 'delete', images: chosen }, event.currentTarget)}>{t('deleteImage')}</button>
-    </div>}
     <div className="table-container container-table"><table>
       <thead><tr>
-        <th><input type="checkbox" aria-label={t('selectAllImages')} checked={filtered.length > 0 && chosen.length === filtered.length}
-          ref={(input) => { if (input) input.indeterminate = chosen.length > 0 && chosen.length < filtered.length; }} disabled={disabled || !filtered.length}
-          onChange={(event) => setChecked(filtered, event.currentTarget.checked)} /></th>
         <th>{t('name')}</th>
         {columns.filter((column) => visibleColumns.includes(column.id)).map((column) => <th key={column.id}>{t(column.label)}</th>)}
         <th>{t('actions')}</th>
       </tr></thead>
       <tbody id="image-rows">
-        {(!available || !images || !filtered.length) && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>
+        {(!available || !images || !filtered.length) && <tr><td className="empty-state" colSpan={visibleColumns.length + 2}>
           {t(loading || available && !images && !loadError ? 'loadingImages' : stopped ? 'imagesStopped' : !available || loadError ? 'imagesUnavailable' : all.length ? 'noImageMatches' : 'noImages')}
         </td></tr>}
         {filtered.map((image) => {
           const parts = imageName(image.reference);
           const label = imageLabel(image);
           return <tr key={imageKey(image)}>
-            <td><input type="checkbox" aria-label={t('selectImage', { name: label })} checked={selected.includes(imageKey(image))} disabled={disabled} onChange={(event) => setChecked([image], event.currentTarget.checked)} /></td>
             <td className="instance-name"><span className={`status-dot image-status${image.inUse ? ' running' : ''}`} role="img" aria-label={t(image.inUse ? 'imageInUse' : 'imageUnused')} />{parts.name ?? t('imageUntagged')}</td>
             {visibleColumns.includes('tag') && <td>{parts.tag ?? t('imageUntagged')}</td>}
             {visibleColumns.includes('id') && <td className="font-mono">{image.id.replace(/^sha256:/, '').slice(0, 12)}</td>}
@@ -284,7 +285,7 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
               <button className="row-action" type="button" disabled={disabled} aria-label={t('actionLabel', { action: t('imageDetails'), name: label })}
                 onClick={(event) => void showDetails(image, event.currentTarget)}>{t('imageDetails')}</button>
               <button className="row-action danger image-action" type="button" disabled={disabled} aria-label={t('actionLabel', { action: t('deleteImage'), name: label })} title={t('deleteImage')}
-                onClick={(event) => openDialog({ kind: 'delete', images: [image] }, event.currentTarget)}><Icon name="trash" /></button>
+                onClick={(event) => openDialog({ kind: 'delete', image }, event.currentTarget)}><Icon name="trash" /></button>
             </div></td>
           </tr>;
         })}
@@ -292,7 +293,7 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
     </table></div>
     <div className="table-footer">{images && available ? t('shownImages', { shown: filtered.length, total: all.length }) : ''}</div>
     {dialog && <div className="dialog-backdrop" onKeyDown={(event) => dialogKeys(event, closeDialog)}>
-      <div className="confirm-dialog" role={dialog.kind === 'delete' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-labelledby="image-dialog-title">
+      <div className={`confirm-dialog${dialog.kind === 'details' ? ' image-details-dialog' : ''}`} role={dialog.kind === 'delete' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-labelledby="image-dialog-title">
         {dialog.kind === 'run' && <form onSubmit={(event) => { event.preventDefault(); void runImage(dialog.image); }}>
           <h2 id="image-dialog-title">{t('runImageTitle')}: {imageLabel(dialog.image)}</h2>
           <p>{t('runImageDescription')}</p>
@@ -304,10 +305,10 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
         </form>}
         {dialog.kind === 'delete' && <>
           <h2 id="image-dialog-title">{t('deleteImage')}</h2>
-          <p>{t('confirmDeleteImages', { count: dialog.images.length })}</p>
-          <ul>{dialog.images.map((image) => <li key={imageKey(image)}>{imageLabel(image)}</li>)}</ul>
+          <p>{t('confirmDeleteImage')}</p>
+          <ul><li>{imageLabel(dialog.image)}</li></ul>
           <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('cancel')}</button>
-            <button type="button" className="button button-danger" disabled={busy} onClick={() => void deleteImages(dialog.images)}>{t('deleteImage')}</button></div>
+            <button type="button" className="button button-danger" disabled={busy} onClick={() => void deleteImage(dialog.image)}>{t('deleteImage')}</button></div>
         </>}
         {dialog.kind === 'details' && <>
           <h2 id="image-dialog-title">{t('imageDetails')}: {imageLabel(dialog.image)}</h2>
@@ -318,6 +319,17 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
             <dt>{t('imagePlatform')}</dt><dd>{dialog.details.os}/{dialog.details.architecture}</dd>
             <dt>{t('imageSize')}</dt><dd>{formatBytes(dialog.details.size, locale)}</dd>
           </dl> : <p>{t('loadingImage')}</p>}
+          <section className="image-history" aria-labelledby="image-history-title">
+            <h3 id="image-history-title">{t('imageHistory')}</h3>
+            <p>{t('imageHistoryDescription')}</p>
+            {dialog.historyError ? <p className="notice notice-error" role="alert">{t(dialog.historyError.key, dialog.historyError.parameters)}</p>
+              : dialog.history === null ? <p role="status">{t('loadingImageHistory')}</p>
+              : dialog.history.length === 0 ? <p>{t('noImageHistory')}</p>
+              : <ol className="image-history-list">{dialog.history.map((entry, index) => <li key={index}>
+                <div>{entry.created ? relativeTime(entry.created * 1000, locale) : '—'} · {formatBytes(entry.size, locale)}</div>
+                <pre>{entry.createdBy || '—'}</pre>
+              </li>)}</ol>}
+          </section>
           <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('close')}</button></div>
         </>}
       </div>
@@ -327,5 +339,12 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
       {tab === 'hub' && <MyHub key={hubAccount ?? 'signed-out'} t={t} locale={locale} bridge={bridge} account={hubAccount}
         available={available} busy={busy} onSignIn={onHubSignIn} pullImage={pullHubImage} onPulled={() => void refresh()} />}
     </div>
+    {pullOpen && <PullImage t={t} bridge={bridge} busy={busy} pullImage={pullPublicHubImage} onClose={closePull}
+      onPulled={(image) => {
+        setTab('local');
+        setNotice({ key: 'hubPullComplete', parameters: { image: `${image.repository}:${image.tag}` } });
+        closePull();
+        void refresh();
+      }} />}
   </section>;
 }

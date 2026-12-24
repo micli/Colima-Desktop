@@ -115,9 +115,15 @@ const quitHandler = createQuitHandler({
   busyError: () => new ColimaError('errorBusy'),
   setBusy: (value) => {
     actionInProgress = value;
+    colimaOperation = value ? { action: 'quit', detail: '' } : null;
+    broadcastColimaOperation();
+    if (value && app.isReady()) showOrCreateWindow(BrowserWindow, createWindow);
     updateTray();
   },
-  stopAll: () => colima.stopAll(),
+  stopAll: () => colima.stopAll((profile, detail) => {
+    colimaOperation = { action: 'quit', profile, detail };
+    broadcastColimaOperation();
+  }),
   showError: (error) => {
     console.error('Unable to stop Colima instances on quit:', error);
     const detail = error instanceof ColimaError
@@ -276,6 +282,9 @@ function createWindow(): void {
     }
   });
 
+  window.on('close', (event) => {
+    if (quitHandler.isStopping()) event.preventDefault();
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   const owner = window.webContents.id;
@@ -507,6 +516,13 @@ if (lockError !== null) {
       throw new ColimaError('errorDockerImage', { detail: errorDetail(error) });
     }
   }));
+  ipcMain.handle('docker:image-history', (_event, id: unknown) => respond(async () => {
+    try {
+      return await docker.imageHistory(id);
+    } catch (error) {
+      throw new ColimaError('errorDockerImageHistory', { detail: errorDetail(error) });
+    }
+  }));
   ipcMain.handle('docker:search-hub-images', (_event, query: unknown) => respond(async () => {
     try {
       return await docker.searchHub(query);
@@ -585,6 +601,20 @@ if (lockError !== null) {
       throw new ColimaError('errorHubPull', { detail: secret ? detail.replaceAll(secret, '[redacted]') : detail });
     } finally {
       if (secret) actionInProgress = false;
+    }
+  }));
+  ipcMain.handle('docker:pull-image', (event, repository: unknown, tag: unknown) => respond(async () => {
+    if (actionInProgress) throw new ColimaError('errorBusy');
+    actionInProgress = true;
+    try {
+      await docker.pullPublicHubImage(repository, tag, (progress) => {
+        if (!event.sender.isDestroyed()) event.sender.send('docker:pull-image-progress', progress);
+      });
+    } catch (error) {
+      if (error instanceof ContainerCreationError) throw new ColimaError(error.key);
+      throw new ColimaError('errorHubPull', { detail: errorDetail(error) });
+    } finally {
+      actionInProgress = false;
     }
   }));
   ipcMain.handle('docker:validate-container-ports', (_event, ports: unknown) => respond(async () => {

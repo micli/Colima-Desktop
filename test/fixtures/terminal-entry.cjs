@@ -1,9 +1,13 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, shell } = require('electron');
+const { app, BrowserWindow, dialog, shell } = require('electron');
 
 if (process.env.TEST_QUIT_ON_SIGUSR2 === '1') process.on('SIGUSR2', () => app.quit());
+if (process.env.TEST_CLOSE_ON_SIGUSR1 === '1') process.on('SIGUSR1', () => BrowserWindow.getAllWindows()[0]?.close());
+if (process.env.TEST_ERROR_BOX_LOG) {
+  dialog.showErrorBox = (title, content) => fs.writeFileSync(process.env.TEST_ERROR_BOX_LOG, `${title}\n${content}`);
+}
 app.requestSingleInstanceLock = () => true;
 if (process.env.TEST_EXTERNAL_URL_LOG) {
   const log = process.env.TEST_EXTERNAL_URL_LOG;

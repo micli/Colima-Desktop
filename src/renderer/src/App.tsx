@@ -339,7 +339,7 @@ export function App() {
             {page === 'images' && <Images key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={dockerAvailable}
               loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected}
               busy={busy} onScopeLock={setScopeLocked} runImage={desktop.runImage} onContainerChanged={desktop.refresh} hubAccount={hubAccount}
-              onHubSignIn={() => setHubOpen(true)} pullHubImage={desktop.pullHubImage} />}
+              onHubSignIn={() => setHubOpen(true)} pullHubImage={desktop.pullHubImage} pullPublicHubImage={desktop.pullPublicHubImage} />}
             {volumesVisited && <div hidden={page !== 'volumes'}><Volumes key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={dockerAvailable}
               visible={page === 'volumes'} loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} busy={busy} onScopeLock={setScopeLocked} /></div>}
             {page === 'builds' && <Builds t={t} locale={locale} bridge={window.desktop} />}
@@ -365,7 +365,7 @@ export function App() {
         </div>
       </footer>
       </div>
-      {instanceDialog && <div className="dialog-backdrop" onKeyDown={(event) => dialogKeys(event, closeInstanceDialog)}>
+      {instanceDialog && <div className="dialog-backdrop" inert={blocked} onKeyDown={(event) => dialogKeys(event, closeInstanceDialog)}>
         <div className="confirm-dialog" role={instanceDialog.kind === 'delete' ? 'alertdialog' : 'dialog'} aria-modal="true"
           aria-labelledby="instance-dialog-title" aria-describedby="instance-dialog-description">
           {instanceDialog.kind === 'create' ? <form onSubmit={(event) => {

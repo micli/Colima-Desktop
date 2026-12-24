@@ -7,7 +7,7 @@ import { StringDecoder } from 'node:string_decoder';
 import Docker from 'dockerode';
 import { ContainerCreationError, validateContainerCreate, validateContainerPorts, validateHubQuery, validHubRepository, validImageTag } from '../../containerCreation';
 import { errorDetail } from '../../errors';
-import type { ContainerCreateResult, ContainerCreateStage, ContainerImage, ContainerMetrics, ContainerProperties, ContainerPullProgress, ContainerResourceChanges, ContainerResources, ContainerResourceUpdateResult, ContainerSummary, HubImage, ImageSummary, ImageTarget } from '../../types';
+import type { ContainerCreateResult, ContainerCreateStage, ContainerImage, ContainerMetrics, ContainerProperties, ContainerPullProgress, ContainerResourceChanges, ContainerResources, ContainerResourceUpdateResult, ContainerSummary, HubImage, ImageHistoryEntry, ImageSummary, ImageTarget } from '../../types';
 
 export class ContainerStartError extends Error {
   constructor(readonly id: string, readonly detail: string) {
@@ -273,6 +273,12 @@ export function createDockerService(socketPath = defaultDockerSocket) {
   const searchDocker = new Docker({ socketPath, timeout: 45_000 });
   const pullDocker = new Docker({ socketPath, timeout: 300_000 });
 
+  async function pullPublicHubImage(repository: unknown, tag: unknown, progress: (detail: ContainerPullProgress) => void = () => {}): Promise<void> {
+    if (typeof repository !== 'string' || !validHubRepository(repository) ||
+        typeof tag !== 'string' || !validImageTag(tag)) throw new ContainerCreationError('invalidCreateImage');
+    await consumePull(await pullDocker.pull(`docker.io/${repository}:${tag}`), progress);
+  }
+
   async function createContainer(value: unknown, progress: (stage: ContainerCreateStage, detail?: ContainerPullProgress) => void = () => {}): Promise<ContainerCreateResult> {
     const request = validateContainerCreate(value);
     validatePortBindings(request.ports);
@@ -280,7 +286,7 @@ export function createDockerService(socketPath = defaultDockerSocket) {
     if (request.image.source === 'hub') {
       const reference = `docker.io/${request.image.repository}:${request.image.tag}`;
       progress('pulling');
-      await consumePull(await pullDocker.pull(reference), (detail) => progress('pulling', detail));
+      await pullPublicHubImage(request.image.repository, request.image.tag, (detail) => progress('pulling', detail));
       image = imageId((await docker.getImage(encodeURIComponent(reference)).inspect()).Id);
     } else {
       image = request.image.id;
@@ -442,6 +448,18 @@ export function createDockerService(socketPath = defaultDockerSocket) {
       return imageDetails(await docker.getImage(imageId(id)).inspect());
     },
 
+    async imageHistory(id: unknown): Promise<ImageHistoryEntry[]> {
+      const history: unknown = await docker.getImage(imageId(id)).history();
+      if (!Array.isArray(history)) throw new Error('Invalid Docker image history');
+      return history.map((entry: unknown) => {
+        if (!record(entry) || typeof entry.Created !== 'number' || !Number.isSafeInteger(entry.Created) || entry.Created < 0 ||
+            typeof entry.CreatedBy !== 'string' || typeof entry.Size !== 'number' || !Number.isSafeInteger(entry.Size) || entry.Size < 0) {
+          throw new Error('Invalid Docker image history entry');
+        }
+        return { created: entry.Created, createdBy: entry.CreatedBy, size: entry.Size };
+      });
+    },
+
     async searchHub(value: unknown): Promise<HubImage[]> {
       const term = validateHubQuery(value);
       const results: unknown = await searchDocker.searchImages({ term, limit: 25 });
@@ -459,6 +477,7 @@ export function createDockerService(socketPath = defaultDockerSocket) {
     },
 
     createContainer,
+    pullPublicHubImage,
 
     async pullHubImage(repository: unknown, tag: unknown, authconfig: Docker.AuthConfig, progress: (detail: ContainerPullProgress) => void): Promise<void> {
       if (typeof repository !== 'string' || !validHubRepository(repository) || !repository.includes('/') ||

@@ -19,4 +19,5 @@ if (process.env.TEST_EXTERNAL_URL_LOG) {
     if (fs.existsSync(`${log}.fail`)) throw new Error('fixture browser failure');
   };
 }
-require(process.env.COLIMA_TEST_MAIN_ENTRY || path.join(process.cwd(), 'out', 'main', 'index.js'));
+if (process.env.FAKE_CONTAINERD_TEST) require('./hub-tags-entry.cjs');
+else require(process.env.COLIMA_TEST_MAIN_ENTRY || path.join(process.cwd(), 'out', 'main', 'index.js'));

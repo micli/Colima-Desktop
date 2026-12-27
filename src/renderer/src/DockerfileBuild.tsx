@@ -15,12 +15,13 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number]['id'];
 
-export function DockerfileBuild({ t, bridge, builder, profile, available, initialArchitecture, onClose, onBuilt }: {
+export function DockerfileBuild({ t, bridge, builder, profile, available, containerd, initialArchitecture, onClose, onBuilt }: {
   t: Translate;
   bridge: DesktopBridge;
   builder: string | undefined;
   profile: string;
   available: boolean;
+  containerd: boolean;
   initialArchitecture: BuildArchitecture | '';
   onClose(): void;
   onBuilt(image: string): void;
@@ -119,7 +120,7 @@ export function DockerfileBuild({ t, bridge, builder, profile, available, initia
   }
 
   async function run(mode: BuildMode) {
-    if (!source || !available || !builder || !architecture || running.current || complete) return;
+    if (!source || !available || !builder || !architecture || running.current || complete || (containerd && mode === 'check')) return;
     if (mode === 'build' && missingImageField) {
       setShowImageError(true);
       selectTab('basic');
@@ -183,7 +184,7 @@ export function DockerfileBuild({ t, bridge, builder, profile, available, initia
       <div className="dockerfile-build-body" ref={body}>
         <div className="dockerfile-build-settings" id="dockerfile-build-panel-basic" role="tabpanel"
           aria-labelledby="dockerfile-build-tab-basic" hidden={tab !== 'basic'}>
-          {(!available || !builder) && <div className="notice" role="status">{t('buildLocalUnavailable')}</div>}
+          {(!available || !builder) && <div className="notice" role="status">{t(containerd ? 'containerdBuildUnavailable' : 'buildLocalUnavailable')}</div>}
           <fieldset className="create-section" disabled={!!operation || complete}>
             <legend>Dockerfile</legend>
             <div className="dockerfile-build-picker">
@@ -191,7 +192,7 @@ export function DockerfileBuild({ t, bridge, builder, profile, available, initia
               <button className="button" type="button" onClick={() => void choose()} autoFocus>{t('chooseDockerfile')}</button>
             </div>
             <label className="create-label">{t('buildContextDirectory')}<input value={source?.context ?? ''} readOnly /></label>
-            <small id="dockerfile-context-hint">{t('buildContextHint')}</small>
+            <small id="dockerfile-context-hint">{t(containerd ? 'containerdBuildContextHint' : 'buildContextHint')}</small>
           </fieldset>
           <fieldset className="create-section" disabled={!!operation || complete}>
             <legend>{t('buildTargetSettings')}</legend>
@@ -263,7 +264,7 @@ export function DockerfileBuild({ t, bridge, builder, profile, available, initia
         {jobRunning
           ? <button className="button" type="button" disabled={stopping} onClick={() => void cancel()}>{t('cancel')}</button>
           : <button className="button" type="button" disabled={!!operation} onClick={close}>{t('close')}</button>}
-        <button className="button" type="button" disabled={!canRun} onClick={() => void run('check')}>{t('checkDockerfile')}</button>
+        {!containerd && <button className="button" type="button" disabled={!canRun} onClick={() => void run('check')}>{t('checkDockerfile')}</button>}
         <button className="button button-primary" type="submit" disabled={!canRun}>{t('buildImage')}</button>
       </div>
     </form>

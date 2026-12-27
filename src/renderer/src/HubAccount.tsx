@@ -6,11 +6,12 @@ import { BridgeError, localizedError, unwrap } from './uiUtils';
 
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
 
-export function HubAccount({ t, bridge, account, accountError, onAccount, onClose }: {
+export function HubAccount({ t, bridge, account, accountError, useToken, onAccount, onClose }: {
   t: Translate;
   bridge: DesktopBridge | undefined;
   account: string | null;
   accountError: LocalizedMessage | null;
+  useToken: boolean;
   onAccount(account: string | null): void;
   onClose(): void;
 }) {
@@ -20,6 +21,8 @@ export function HubAccount({ t, bridge, account, accountError, onAccount, onClos
   const [waiting, setWaiting] = useState(false);
   const [code, setCode] = useState('');
   const [error, setError] = useState<LocalizedMessage | null>(accountError);
+  const [username, setUsername] = useState('');
+  const [token, setToken] = useState('');
 
   useEffect(() => {
     const element = dialog.current;
@@ -67,6 +70,11 @@ export function HubAccount({ t, bridge, account, accountError, onAccount, onClos
         unwrap(await bridge.hubLogout());
         onAccount(null);
         onClose();
+      } else if (useToken) {
+        const login = bridge.loginHubWithToken(username.trim(), token);
+        setToken('');
+        onAccount(unwrap(await login));
+        onClose();
       } else {
         setWaiting(true);
         setCode('');
@@ -82,7 +90,7 @@ export function HubAccount({ t, bridge, account, accountError, onAccount, onClos
   }
 
   return <dialog ref={dialog} className="confirm-dialog hub-account-dialog" aria-modal="true" aria-labelledby="hub-account-title"
-    onCancel={(event) => { event.preventDefault(); onClose(); }}>
+    onCancel={(event) => { event.preventDefault(); if (!useToken || !pendingRef.current) onClose(); }}>
     <h2 id="hub-account-title">{t('hubAccount')}</h2>
     {error && <div className="notice notice-error hub-dialog-error" role="alert">{t(error.key, error.parameters)}</div>}
     {account ? <>
@@ -91,17 +99,24 @@ export function HubAccount({ t, bridge, account, accountError, onAccount, onClos
         <button type="button" className="button" disabled={pending} onClick={onClose}>{t('close')}</button>
         <button type="button" className="button" disabled={pending} onClick={() => void submit(true)}>{t('hubSignOut')}</button>
       </div>
-    </> : <>
-      <p>{t('hubLoginHint')}</p>
-      <p>{t('hubLoginTokenNotice')}</p>
+    </> : <form onSubmit={(event) => { event.preventDefault(); void submit(false); }}>
+      <p>{t(useToken ? 'hubPatHint' : 'hubLoginHint')}</p>
+      {useToken ? <>
+        <label className="settings-field"><span>Docker ID</span><input autoComplete="username" required value={username}
+          disabled={pending} onChange={(event) => setUsername(event.currentTarget.value)} /></label>
+        <label className="settings-field"><span>{t('hubPersonalAccessToken')}</span><input type="password" autoComplete="off" required value={token}
+          disabled={pending} onChange={(event) => setToken(event.currentTarget.value)} /></label>
+      </> : <p>{t('hubLoginTokenNotice')}</p>}
       {waiting && <div role="status" className="hub-login-status">
         <p>{t(code ? 'hubLoginWaiting' : 'hubLoginStarting')}</p>
         {code && <p>{t('hubLoginCode', { code })}</p>}
       </div>}
       <div className="dialog-actions">
-        <button type="button" className="button" onClick={onClose}>{t('cancel')}</button>
-        <button type="button" className="button button-primary" disabled={pending || waiting} onClick={() => void submit(false)}>{t('hubSignIn')}</button>
+        <button type="button" className="button" disabled={useToken && pending} onClick={onClose}>{t('cancel')}</button>
+        <button type="submit" className="button button-primary" disabled={pending || waiting || (useToken && (!username.trim() || !token))}>
+          {t('hubSignIn')}
+        </button>
       </div>
-    </>}
+    </form>}
   </dialog>;
 }

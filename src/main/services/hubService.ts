@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
-import { validHubRepository, validImageTag } from '../../containerCreation';
+import { validHubRepository, validImageTag, validateHubQuery } from '../../containerCreation';
 import { mergeHubTags } from '../../hubTags';
-import type { HubRepositoryPage, HubTag, HubTagPage } from '../../types';
+import type { HubImage, HubRepositoryPage, HubTag, HubTagPage } from '../../types';
 
 const pageSize = 100;
 const maxResponseSize = 8 * 1024 * 1024;
@@ -146,6 +146,25 @@ export function createHubService({ request = fetch }: HubServiceOptions = {}) {
   }
 
   return {
+    async searchImages(value: unknown): Promise<HubImage[]> {
+      const query = validateHubQuery(value);
+      const params = new URLSearchParams({ query, page_size: '25' });
+      const response = await get(`https://hub.docker.com/v2/search/repositories/?${params}`);
+      if (!response.ok) throw new Error(`Docker Hub search failed: HTTP ${response.status}`);
+      const data = await json(response);
+      if (!record(data) || !Array.isArray(data.results) || data.results.length > 25) throw new Error('Invalid Docker Hub search response');
+      return data.results.map((item: unknown) => {
+        if (!record(item) || typeof item.repo_name !== 'string' || !validHubRepository(item.repo_name)) {
+          throw new Error('Invalid Docker Hub image search result');
+        }
+        return {
+          name: item.repo_name, description: typeof item.short_description === 'string' ? item.short_description : '',
+          official: item.is_official === true,
+          stars: typeof item.star_count === 'number' && Number.isSafeInteger(item.star_count) && item.star_count >= 0 ? item.star_count : null
+        };
+      });
+    },
+
     account(): string | null {
       return session?.username ?? null;
     },

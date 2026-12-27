@@ -13,6 +13,10 @@ let nginxSecondPageRequests = 0;
 net.fetch = async (input, init) => {
   const url = new URL(typeof input === 'string' ? input : input.url);
   if (url.origin !== 'https://hub.docker.com') return originalFetch(input, init);
+  if (url.pathname === '/v2/search/repositories/') return Response.json({
+    results: url.searchParams.get('query') === 'nginx'
+      ? [{ repo_name: 'nginx', short_description: 'Nginx search fixture', is_official: true, star_count: 99 }] : []
+  });
   if (url.pathname === '/v2/auth/token') {
     const body = JSON.parse(String(init?.body));
     return body.identifier === 'alice' && body.secret === 'fixture-token'

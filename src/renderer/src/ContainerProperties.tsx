@@ -34,11 +34,12 @@ function parseDraft(draft: Draft): Pick<ContainerResources, 'cpuShares' | 'memor
   return { cpuShares, memoryBytes };
 }
 
-export function ContainerProperties({ container, bridge, t, busy, onRefresh, onClose }: {
+export function ContainerProperties({ container, bridge, t, busy, incus, onRefresh, onClose }: {
   container: ContainerSummary;
   bridge: DesktopBridge;
   t: Translate;
   busy: boolean;
+  incus?: boolean;
   onRefresh(): void;
   onClose(): void;
 }) {
@@ -69,7 +70,7 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
       const current = unwrap(await bridge.containerProperties(container.id));
       if (mounted.current && request === loadRequest.current) {
         setDetails(current);
-        setDraft(draftFrom(current.resources));
+        setDraft(current.resources ? draftFrom(current.resources) : null);
         setNeedsReload(false);
         afterLoad?.(current);
       }
@@ -91,9 +92,10 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
   }, [load]);
 
   const parsed = draft ? parseDraft(draft) : null;
-  const dirty = !!details && !!draft && (parsed
-    ? parsed.cpuShares !== details.resources.cpuShares || parsed.memoryBytes !== details.resources.memoryBytes
-    : draft.cpuShares !== draftFrom(details.resources).cpuShares || draft.memoryMiB !== draftFrom(details.resources).memoryMiB);
+  const resources = details?.resources;
+  const dirty = !!resources && !!draft && (parsed
+    ? parsed.cpuShares !== resources.cpuShares || parsed.memoryBytes !== resources.memoryBytes
+    : draft.cpuShares !== draftFrom(resources).cpuShares || draft.memoryMiB !== draftFrom(resources).memoryMiB);
 
   function close() {
     if (working.current || (dirty && !window.confirm(t('settingsDiscard')))) return;
@@ -104,7 +106,7 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
     if (working.current || (dirty && !window.confirm(t('containerPropertiesReloadConfirm')))) return;
     void load((current) => {
       const pending = pendingVerification.current;
-      if (!pending) return;
+      if (!pending || !current.resources) return;
       pendingVerification.current = null;
       const unapplied: (keyof ContainerResourceChanges)[] = [];
       if (pending.changes.cpuShares !== undefined && pending.changes.cpuShares !== current.resources.cpuShares) unapplied.push('cpuShares');
@@ -139,13 +141,13 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
   }
 
   async function save() {
-    if (!details || !draft || !dirty || working.current || busy || needsReload) return;
+    if (!details || !resources || !draft || !dirty || working.current || busy || needsReload) return;
     const next = parseDraft(draft);
     if (!next) {
       setError({ key: 'containerPropertiesInvalidResource', parameters: {} });
       return;
     }
-    const expected = details.resources;
+    const expected = resources;
     const changes: ContainerResourceChanges = {};
     if (next.cpuShares !== expected.cpuShares) changes.cpuShares = next.cpuShares;
     if (next.memoryBytes !== expected.memoryBytes) changes.memoryBytes = next.memoryBytes;
@@ -217,16 +219,17 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
   }
 
   const disabled = busy || saving || loading;
+  const visibleTabs = tabs.filter((item) => (resources || item.id !== 'resources') && (!incus || item.id !== 'advanced'));
   return <>
     <div className="dialog-backdrop" inert={confirmRestart} onKeyDown={(event) => dialogKeys(event, close)}>
       <div className="confirm-dialog create-container-dialog container-properties-dialog" role="dialog" aria-modal="true" aria-labelledby="container-properties-title">
         <form noValidate onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <h2 id="container-properties-title">{t('containerPropertiesTitle', { name: container.name })}</h2>
-          <p>{t('containerPropertiesDescription')}</p>
-          {(container.project || container.namespace) && <div className="create-warning container-properties-managed">{t('containerPropertiesManaged')}</div>}
+          {details && <p>{t(resources ? 'containerPropertiesDescription' : 'containerPropertiesReadOnly')}</p>}
+          {resources && (container.project || container.namespace) && <div className="create-warning container-properties-managed">{t('containerPropertiesManaged')}</div>}
           {details && <>
             <div className="image-tabs create-tabs" role="tablist" aria-label={t('containerPropertiesTitle', { name: container.name })} onKeyDown={tabListKeys}>
-              {tabs.map((item) => <button key={item.id} id={`properties-tab-${item.id}`} type="button" role="tab"
+              {visibleTabs.map((item) => <button key={item.id} id={`properties-tab-${item.id}`} type="button" role="tab"
                 className={`image-tab${tab === item.id ? ' active' : ''}`} aria-selected={tab === item.id}
                 aria-controls={`properties-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1}
                 disabled={disabled} onClick={() => setTab(item.id)}>{t(item.label)}</button>)}
@@ -283,18 +286,18 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
                 <h3>{t('containerPropertiesEntrypoint')}</h3><pre className="container-properties-code"><code>{JSON.stringify(details.entrypoint, null, 2)}</code></pre>
                 <h3>{t('containerPropertiesCommand')}</h3><pre className="container-properties-code"><code>{JSON.stringify(details.command, null, 2)}</code></pre>
               </div>}
-              {tab === 'resources' && draft && <fieldset className="create-section" disabled={disabled || needsReload}>
+              {tab === 'resources' && draft && resources && <fieldset className="create-section" disabled={disabled || needsReload}>
                 <legend>{t('containerPropertiesResources')}</legend>
                 <label className="create-label">{t('containerPropertiesCpuShares')}<input id="properties-cpu-shares" type="number" min="0" step="1"
                   value={draft.cpuShares} onChange={(event) => { setDraft({ ...draft, cpuShares: event.currentTarget.value }); setError(null); setNotice(null); }} /></label>
                 <label className="create-label">{t('containerPropertiesMemory')}<input id="properties-memory" type="number" min="0" step="any"
                   value={draft.memoryMiB} onChange={(event) => { setDraft({ ...draft, memoryMiB: event.currentTarget.value }); setError(null); setNotice(null); }} /></label>
                 <label className="create-label">{t('containerPropertiesMemorySwap')}<input readOnly
-                  value={details.resources.memorySwapBytes > 0 ? String(details.resources.memorySwapBytes / mebibyte) : String(details.resources.memorySwapBytes)} /></label>
+                  value={resources.memorySwapBytes > 0 ? String(resources.memorySwapBytes / mebibyte) : String(resources.memorySwapBytes)} /></label>
                 <small>{t('containerPropertiesResourceHint')}</small>
               </fieldset>}
             </div>
-            {tabs.filter((item) => item.id !== tab).map((item) =>
+            {visibleTabs.filter((item) => item.id !== tab).map((item) =>
               <div key={item.id} id={`properties-panel-${item.id}`} role="tabpanel" aria-labelledby={`properties-tab-${item.id}`} hidden />)}
           </>}
           {loading && <div className="create-progress" role="status">{t('containerPropertiesLoading')}</div>}
@@ -304,7 +307,7 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
           <div className="dialog-actions">
             {(needsReload || !details && !loading) && <button id="properties-reload" type="button" className="button" disabled={disabled} onClick={reload}>{t('containerPropertiesReload')}</button>}
             <button ref={closeButton} type="button" className="button" autoFocus disabled={saving} onClick={close}>{t('close')}</button>
-            <button id="properties-save" type="submit" className="button button-primary" disabled={disabled || needsReload || !dirty}>{t('saveEntry')}</button>
+            {resources && <button id="properties-save" type="submit" className="button button-primary" disabled={disabled || needsReload || !dirty}>{t('saveEntry')}</button>}
           </div>
         </form>
       </div>

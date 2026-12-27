@@ -13,6 +13,68 @@ if (process.env.FAKE_COLIMA_ERROR) {
   process.stderr.write(process.env.FAKE_COLIMA_ERROR);
   process.exit(1);
 }
+if (args[0] === 'start' && process.env.FAKE_INCUS_REMOTE_FAILURE && fs.existsSync(process.env.FAKE_INCUS_REMOTE_FAILURE)) {
+  fs.unlinkSync(process.env.FAKE_INCUS_REMOTE_FAILURE);
+  process.stderr.write('error starting incus: error running [incus remote add colima-work unix:///fixture/incus.sock], output: EOF\n');
+  process.exit(1);
+}
+if (process.env.FAKE_CONTAINERD_TEST && args[0] === 'nerdctl') {
+  const id = 'd'.repeat(64);
+  const imageId = `sha256:${'e'.repeat(64)}`;
+  const command = args.slice(5);
+  if (command[0] === 'ps') process.stdout.write(`${id}\n`);
+  else if (command[0] === 'version') {
+    const version = args[1] === '--profile=sandbox' ? 'v2.4.0' : 'v2.3.1';
+    process.stdout.write(process.env.FAKE_CONTAINERD_VERSION_OUTPUT ?? JSON.stringify({
+      Components: [{ Name: 'runc', Version: '1.4.2' }, { Name: 'containerd', Version: version }]
+    }));
+  }
+  else if (command[0] === 'info') process.stdout.write(JSON.stringify({ NCPU: 2, MemTotal: 2147483648 }));
+  else if (command[0] === 'stats') process.stdout.write(JSON.stringify({ ID: id, CPUPerc: '1.25%', MemUsage: '2MiB / 2GiB' }));
+  else if (command[0] === 'update' && command.includes('--help')) process.stdout.write('--cpu-shares --memory\n');
+  else if (command[0] === 'container' && command[1] === 'inspect') {
+    process.stdout.write(JSON.stringify([{
+      Id: id, Name: 'worker-container', Image: imageId, Config: { Image: 'docker.io/library/alpine:test' },
+      Path: 'sleep', Args: ['900'], HostConfig: { NetworkMode: 'bridge' }, Mounts: null,
+      State: { Status: 'running' },
+    }]));
+  } else if (command[0] === 'pull') {
+    process.stderr.write('└──layer-sha256:fea5b91 downloading |++++----| 1.5 MiB/4.0 MiB\n');
+    process.stderr.write('Pulling from OCI Registry\n');
+    setTimeout(() => {}, 700);
+  } else if (command[0] === 'exec') {
+    const { status, error } = require('node:child_process').spawnSync('/bin/sh', { stdio: 'inherit' });
+    if (error) throw error;
+    process.exitCode = status ?? 1;
+  } else if (command[0] === 'images') {
+    process.stdout.write(`${JSON.stringify({
+      ID: imageId, Repository: 'docker.io/library/alpine', Tag: 'test', CreatedAt: '2026-01-01 01:00:00 +0000 UTC', Size: '8MB',
+    })}\n`);
+  } else {
+    process.stderr.write(`Unexpected nerdctl command: ${command[0]}\n`);
+    process.exitCode = 1;
+  }
+  return;
+}
+if (process.env.FAKE_CONTAINERD_TEST && args[0] === 'ssh') {
+  if (args[3] === 'buildctl') process.stdout.write('ID PLATFORMS\nworker linux/arm64\n');
+  else if (args[3] === 'sudo' && args[4] === 'systemd-run') {
+    if (args.includes('logs')) {
+      if (args.includes('--tail=all')) process.stdout.write('2026-01-01T00:00:00.100Z earlier-containerd-output\n2026-01-01T00:00:00.200Z current-containerd-output\n');
+      else process.stdout.write('2026-01-01T00:00:00.200Z current-containerd-output\n2026-01-01T00:00:00.300Z live-containerd-output\n');
+    } else process.stderr.write('Exporting image to containerd\n');
+  }
+  else if (args[3] === 'sudo' && args[4] === 'sh' && args.includes('pull')) {
+    const config = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const auth = config.auths['https://index.docker.io/v1/'].auth;
+    if (Buffer.from(auth, 'base64').toString() !== 'alice:fixture-token') process.exitCode = 1;
+  }
+  else if (args[3] === 'sha256sum') {
+    const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(args[5])).digest('hex');
+    process.stdout.write(`${digest}  ${args[5]}\n`);
+  } else process.exitCode = 1;
+  return;
+}
 if (args[0] === 'start' && args[1] === '--help') {
   process.stdout.write(process.env.FAKE_COLIMA_NO_MIRROR_HELP_FILE && fs.existsSync(process.env.FAKE_COLIMA_NO_MIRROR_HELP_FILE)
     ? 'Usage: colima start\n' : '      --registry-mirror strings   registry mirrors\n');

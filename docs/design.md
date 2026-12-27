@@ -39,10 +39,14 @@ The principal directories are:
 The main process stores the selected instance name and Docker Socket. Switching instances recreates the Docker, volume, and settings services. Containers, images, volumes, and instance settings target the selected instance. The selection returns to `default` when the application restarts. Existing container terminal and log sessions retain the Socket captured when they were created.
 
 Docker management requires the selected instance to use the Docker runtime and have an accessible Socket.
+Containerd container and image requests instead run `colima nerdctl` against the selected profile and its `default` namespace. They do not use the Docker Socket or context.
+Containerd log sessions follow `nerdctl logs` in the selected guest. Historical reads filter the whole-second Nerdctl response at nanosecond precision to preserve the cursor.
+Incus uses its own Unix socket provider scoped to the selected Colima profile and the Incus `default` project. The provider waits for server operations to finish and excludes nested VMs. Interactive CLI sessions use a private configuration with an explicit local remote.
 Switching instances in the app does not change the host Docker context, although starting an instance with Colima may change it.
 Build operations and history use an explicit Buildx builder connected to the selected instance's Docker socket.
 Named Docker-context builders use `--context`; the `default` builder and `docker-container` builders use the selected local socket directly.
 The app stores builder preferences per instance and does not modify the Buildx command-line default.
+Containerd builds use the VM's BuildKit and image store. The app keeps a local history per profile, separate from Buildx history.
 The tray displays and controls the default instance.
 
 ## Security boundaries
@@ -56,6 +60,7 @@ These controls do not replace trust decisions about images, containers, and moun
 Docker Hub login uses the local Docker CLI's browser authorization flow.
 A temporary CLI configuration and an in-memory credential helper avoid changing the existing Docker login configuration.
 Signing out in the app does not revoke access tokens that may have been created in the Docker account.
+Containerd sign-in uses a personal access token. Registry transfers send credentials over standard input to a temporary in-memory guest configuration instead of changing the VM's registry configuration.
 
 ## Configuration and state
 

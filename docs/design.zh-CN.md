@@ -42,10 +42,14 @@ Electron 主进程
 现有容器终端和日志会话使用创建时的 Socket，不会随实例切换而迁移。
 
 Docker 管理功能需要所选实例使用 Docker 运行时且 Socket 可用。
+containerd 则通过 `colima nerdctl` 访问所选实例的 `default` 命名空间，不使用 Docker Socket 或上下文。
+containerd 日志会话通过虚拟机内的 `nerdctl logs` 跟随输出。读取历史时，在应用内按纳秒过滤 nerdctl 的整秒查询结果，以保留准确的分页边界。
+Incus 使用所选 Colima 实例的专用 Unix Socket，并显式指定 Incus `default` 项目。服务等待异步操作完成，不管理嵌套虚拟机。交互式 CLI 会话使用独立配置和显式指定的本机 remote。
 应用内切换实例不更改主机 Docker 上下文；Colima 启动实例时可能更改该上下文。
 构建操作和历史记录均显式指定连接到所选实例 Docker Socket 的 Buildx 构建器。
 命名 Docker 上下文的构建器使用 `--context`；`default` 和 `docker-container` 构建器直接使用所选实例的 Docker Socket。
 构建器偏好按实例保存，不修改 Buildx 命令行默认值。
+containerd 构建使用虚拟机内的 BuildKit 和镜像库。应用按实例保存本地构建历史，与 Buildx 历史分开。
 托盘状态及启停操作针对默认实例。
 
 ## 安全边界
@@ -59,6 +63,7 @@ Docker 管理功能需要所选实例使用 Docker 运行时且 Socket 可用。
 Docker Hub 登录使用本机 Docker CLI 的浏览器授权流程，
 通过临时 CLI 配置和内存凭据助手避免修改现有 Docker 登录配置。
 应用内登出不撤销 Docker 账户中可能创建的访问令牌。
+containerd 使用个人访问令牌登录。仓库传输通过标准输入将凭据传给虚拟机内的临时内存配置，不修改已有仓库配置。
 
 ## 配置与状态
 

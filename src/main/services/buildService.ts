@@ -28,9 +28,12 @@ export async function dockerfileSource(file: string): Promise<BuildSource> {
   return { dockerfile: file, context: path.dirname(file) };
 }
 
-function streamBuild(args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void): Promise<void> {
+export function streamBuild(args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void,
+  command?: { file: string; env: NodeJS.ProcessEnv }): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('docker', args, { cwd, env: commandEnvironment(), signal, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command?.file ?? 'docker', args, {
+      cwd, env: command?.env ?? commandEnvironment(), signal, stdio: ['ignore', 'pipe', 'pipe']
+    });
     let pending = '';
     let tail = '';
     let processError: Error | undefined;
@@ -53,7 +56,7 @@ function streamBuild(args: string[], cwd: string, signal: AbortSignal, output: (
       flush();
       if (processError) { reject(processError); return; }
       if (code === 0) resolve();
-      else reject(new Error(tail.trim() || `Docker Buildx exited with ${killedBy ?? code}`));
+      else reject(new Error(tail.trim() || `Build command exited with ${killedBy ?? code}`));
     });
   });
 }

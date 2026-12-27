@@ -27,6 +27,7 @@ interface Props {
   bridge: DesktopBridge | undefined;
   busy: boolean;
   socketPath: string | null;
+  containerdProfile?: string;
   create(options: ContainerCreateRequest, progress: (stage: ContainerCreateStage) => void): Promise<ColimaResult<ContainerCreateResult>>;
   onClose(): void;
   onCreated(result: ContainerCreateResult): void;
@@ -45,7 +46,7 @@ function portBinding(port: PortRow): ContainerCreateRequest['ports'][number] {
   };
 }
 
-export function CreateContainer({ t, bridge, busy, socketPath, create, onClose, onCreated }: Props) {
+export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile, create, onClose, onCreated }: Props) {
   const [activeTab, setActiveTab] = useState<CreateTab>('image');
   const [source, setSource] = useState<'local' | 'hub'>('local');
   const hub = useHubImageSelection(bridge);
@@ -164,7 +165,7 @@ export function CreateContainer({ t, bridge, busy, socketPath, create, onClose, 
   let preview = '';
   let previewError: ContainerCreationError | null = null;
   try {
-    if (socketPath) preview = containerCreateCommand(createRequest(), socketPath);
+    if (socketPath || containerdProfile) preview = containerCreateCommand(createRequest(), socketPath ?? undefined, containerdProfile);
   } catch (reason) {
     if (!(reason instanceof ContainerCreationError)) throw reason;
     previewError = reason;

@@ -72,7 +72,7 @@ For platform-specific installation requirements, see the [Colima installation do
 <details>
 <summary>Instance management, progress, and tray behavior</summary>
 
-If Colima has not created an instance, select Start Default Instance on first launch. You can also create and start named instances.
+If Colima has not created an instance, select Start Default Instance on first launch. When creating a named instance, choose Docker or containerd. The runtime cannot change until you delete the instance. For existing Incus instances and opt-in creation on macOS, see the [Incus preview](docs/usage.md#incus).
 Each instance is a separate VM with its own runtime, configuration, and container data.
 Creation uses Colima defaults; Colima may reuse previously retained data with the same name.
 The first start can take time while a VM image downloads. Stopping an instance does not delete its data.
@@ -82,7 +82,7 @@ Stop an instance before deletion; broken instances can also be deleted. Confirme
 Select an instance from the list; the selection returns to `default` when the app restarts.
 The Instances page links to official Colima documentation on profiles, resources, runtimes, and common questions, which opens in your browser.
 Switching instances in the app does not change the host Docker context, but Colima may change it when starting an instance.
-Containers, images, volumes, and instance settings use the selected instance. Docker management requires the Docker runtime; remote connections are not supported.
+Containers, images, builds, and instance settings use the selected local instance. Containerd uses the `default` namespace, and volume management requires Docker. See [runtime support](docs/usage.md#manage-instances) for differences.
 Builds and their history use a builder connected to the selected Colima instance.
 
 While creating, deleting, starting, or stopping instances, installing Colima, creating containers, or running local images, the window displays a waiting state and temporarily disables other controls.
@@ -123,7 +123,7 @@ Set a container name, TCP/UDP port mappings, environment variables, named volume
 Command arguments are separated by line and are not shell-parsed.
 The creation screen has tabs for the image, network and ports, mounts, environment variables, and advanced settings.
 The final page shows a copyable, read-only Docker command that changes with the settings and targets the selected instance's Socket.
-The command contains environment variables: take care when copying or sharing it. Running it requires the local Docker CLI.
+The command contains environment variables: take care when copying or sharing it. The preview uses the local Docker CLI for Docker instances and `colima nerdctl` for containerd instances.
 
 Port mappings and environment variables are managed in lists and checked for format and duplicates.
 Ports bind to `127.0.0.1` by default; Docker assigns the host port when left blank. Binding to `0.0.0.0` exposes the port on all network interfaces.
@@ -157,14 +157,14 @@ Use **Tag image** on a local row to add a new tag without removing existing tags
 Delete individual image tags after confirmation. Docker may refuse to delete an image still used by a container. Untagged images are deleted by ID.
 Status indicators include running and stopped containers. Image size totals count distinct image IDs, so shared layers may be counted more than once and the result does not represent actual disk usage.
 
-Use the account button at the top right to start browser device authorization through the local Docker CLI and confirm the one-time code on Docker's login page.
-The CLI must support browser login. The app opens the browser and returns to the app after authorization.
-An isolated temporary Docker CLI configuration and an in-memory credential helper leave existing Docker login settings unchanged.
+Use the account button at the top right to sign in. Docker uses browser device authorization through the local Docker CLI; containerd accepts a Docker ID and personal access token.
+For browser login, use a Docker CLI version that supports device authorization. The app opens the browser and returns to the app after authorization.
+An isolated CLI configuration and temporary guest registry credentials leave existing login settings unchanged.
 Credentials stay in application memory and require a new login after quitting.
 Docker may automatically create an access token for browser login. Signing out in the app does not revoke it; manage or delete it on the Docker account's personal access token page.
 
 My Hub lists public repositories in that Docker ID's namespace and private repositories the account can access, with search and pagination for repositories and tags.
-Select a tag to pull it into the current instance's Docker runtime using the login credentials.
+Select a tag to pull it into the current instance using the login credentials.
 My Hub does not list organization namespaces or delete remote images. To push an image, use its row in **Local images**.
 
 </details>
@@ -204,11 +204,11 @@ Collapsing the panel does not end sessions; closing a session or window disconne
 The panel supports output search, copying selected text, and clearing scrollback.
 
 On the Containers page, use a running container's more-actions menu and select Open Shell in Terminal.
-This requires the local Docker CLI and runs `/bin/sh` inside the container through the selected instance's Docker Socket.
+The app runs `/bin/sh` inside the container through the selected Docker instance's Socket or through Colima's built-in nerdctl wrapper for containerd.
 Open container terminals retain their original instance, shown in their tabs, when you switch instances.
 Paused or stopped containers cannot open a shell. If the image lacks `/bin/sh`, the operation fails without injecting debugging tools.
 
-Select View Logs from an individual container's more-actions menu to inspect standard output and standard error.
+For Docker or containerd containers, select View Logs from the more-actions menu to inspect standard output and standard error.
 The log window initially shows the latest 1,000 entries and follows live output; load older entries or return to the live view.
 Retained logs for stopped containers can also be viewed. History depends on Docker's logging driver and rotation configuration; some drivers do not support reading logs.
 Reconnect after a container restart or connection interruption.

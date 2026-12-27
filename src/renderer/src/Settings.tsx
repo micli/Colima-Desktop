@@ -28,7 +28,7 @@ const engineExample = JSON.stringify({
 
 function sectionAvailable(section: Section, settings: ColimaSettings | null): boolean {
   if (section === 'ai') return !!settings?.modelRunner;
-  if (settings && section === 'engine') return settings.runtime === 'docker';
+  if (settings && (section === 'engine' || section === 'builders')) return settings.runtime === 'docker';
   if (settings && section === 'kubernetes') return settings.runtime === 'docker' || settings.runtime === 'containerd';
   return true;
 }

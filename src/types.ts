@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import type { Locale, TranslationKey, TranslationParameters } from './i18n';
+import type { CreatableColimaRuntime } from './colimaProfiles';
 
 export interface LocalizedMessage {
   key: TranslationKey;
@@ -31,6 +32,7 @@ export type ComponentStatus =
 export interface ComponentSnapshot {
   colima: ComponentStatus;
   buildx: ComponentStatus;
+  incusCreationEnabled?: boolean;
 }
 
 export interface ColimaInstallResult {
@@ -99,7 +101,7 @@ export interface ContainerProperties {
   entrypoint: string[];
   command: string[];
   workingDirectory: string;
-  resources: ContainerResources;
+  resources: ContainerResources | null;
 }
 
 export type ContainerResourceChanges = Partial<Pick<ContainerResources, 'cpuShares' | 'memoryBytes'>>;
@@ -113,6 +115,15 @@ export interface ImageSummary {
   created: number;
   size: number;
   inUse: boolean;
+}
+
+export interface IncusImage {
+  fingerprint: string;
+  aliases: string[];
+  description: string;
+  architecture: string;
+  size: number;
+  kind: 'system' | 'oci';
 }
 
 export interface ImageHistoryEntry {
@@ -181,7 +192,7 @@ export interface ImageTransferProgress {
 }
 
 export type ColimaOperation =
-  | { action: ColimaAction; profile: string; detail: string }
+  | { action: ColimaAction; profile: string; detail: string; install?: ColimaInstallProgress }
   | { action: 'quit'; profile?: string; detail: string };
 
 export interface ContainerCreateResult {
@@ -295,6 +306,9 @@ export interface ColimaSettingsChanges {
 }
 
 export type ColimaAction = 'start' | 'stop' | 'create' | 'delete';
+export type ColimaOperationArgs =
+  | [action: 'create', profile: string, runtime: CreatableColimaRuntime]
+  | [action: Exclude<ColimaAction, 'create'>, profile: string];
 export type ContainerAction = 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove';
 
 export const terminalSessionLimit = 12;
@@ -329,7 +343,13 @@ export interface DesktopBridge {
   platform: string;
   snapshot(): Promise<ColimaResult<ColimaSnapshot>>;
   components(): Promise<ColimaResult<ComponentSnapshot>>;
-  perform(action: ColimaAction, profile: string): Promise<ColimaResult<void>>;
+  containerdVersion(profile: string): Promise<ColimaResult<string>>;
+  incusVersion(profile: string): Promise<ColimaResult<string>>;
+  listIncusImages(): Promise<ColimaResult<IncusImage[]>>;
+  importIncusImage(kind: IncusImage['kind'], reference: string): Promise<ColimaResult<void>>;
+  createIncusContainer(fingerprint: string, name: string, start: boolean): Promise<ColimaResult<void>>;
+  removeIncusImage(fingerprint: string): Promise<ColimaResult<void>>;
+  perform(...args: ColimaOperationArgs): Promise<ColimaResult<void>>;
   selectProfile(profile: string): Promise<ColimaResult<{ profile: string; socketPath: string }>>;
   colimaOperation(): Promise<ColimaOperation | null>;
   onColimaOperation(listener: (operation: ColimaOperation | null) => void): () => void;
@@ -346,6 +366,7 @@ export interface DesktopBridge {
   listHubTags(repository: string, page: number): Promise<ColimaResult<HubTagPage>>;
   hubAccount(): Promise<ColimaResult<string | null>>;
   startHubLogin(): Promise<ColimaResult<void>>;
+  loginHubWithToken(username: string, token: string): Promise<ColimaResult<string>>;
   cancelHubLogin(): Promise<ColimaResult<void>>;
   onHubLoginEvent(listener: (event: HubLoginEvent) => void): () => void;
   hubLogout(): Promise<ColimaResult<void>>;

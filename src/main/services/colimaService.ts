@@ -4,11 +4,19 @@ import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { errorDetail } from '../../errors';
-import { usableProfileName, validProfileName } from '../../colimaProfiles';
+import { baseColimaRuntime, isCreatableColimaRuntime, nerdctlArgs, nerdctlGuestArgs, usableProfileName, validProfileName } from '../../colimaProfiles';
+import type { CreatableColimaRuntime } from '../../colimaProfiles';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
 import type { ColimaAction, ColimaInstance, ColimaSnapshot, ComponentSnapshot, ComponentStatus } from '../../types';
 
 const execFileAsync = promisify(execFile);
+const registryConfigScript = [
+  'umask 077',
+  'config=$(mktemp -d /dev/shm/colima-desktop-registry.XXXXXXXX) || exit 1',
+  'trap \'rm -f "$config/config.json"; rmdir "$config"\' EXIT',
+  'cat > "$config/config.json" || exit 1',
+  'DOCKER_CONFIG="$config" timeout --kill-after=5s 14m nerdctl "$@"'
+].join('\n');
 
 export class ColimaError extends Error {
   readonly key: TranslationKey;
@@ -21,7 +29,11 @@ export class ColimaError extends Error {
   }
 }
 
-export function validateColimaOperation(action: unknown, profile: unknown): { action: ColimaAction; profile: string } {
+type ValidatedColimaOperation = { profile: string } & (
+  { action: 'create'; runtime: CreatableColimaRuntime } | { action: Exclude<ColimaAction, 'create'>; runtime?: never }
+);
+
+export function validateColimaOperation(action: unknown, profile: unknown, runtime?: unknown): ValidatedColimaOperation {
   if (action !== 'start' && action !== 'stop' && action !== 'create' && action !== 'delete') throw new ColimaError('errorInvalidAction');
   if (typeof profile !== 'string' || !profile.trim() || profile.length > 255 || profile.includes('\0')) {
     throw new ColimaError('errorInvalidProfile');
@@ -29,6 +41,11 @@ export function validateColimaOperation(action: unknown, profile: unknown): { ac
   if ((action === 'create' && !validProfileName(profile)) || (action === 'delete' && !usableProfileName(profile))) {
     throw new ColimaError('errorInvalidProfile');
   }
+  if (action === 'create') {
+    if (!isCreatableColimaRuntime(runtime)) throw new ColimaError('errorInvalidRuntime');
+    return { action, profile, runtime };
+  }
+  if (runtime !== undefined) throw new ColimaError('errorInvalidRuntime');
   return { action, profile };
 }
 
@@ -67,13 +84,21 @@ interface ColimaOptions {
   executable?: string;
   managedExecutable?: string;
   dockerExecutable?: string;
+  incusConfigDirectory?: string;
   environment?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
 }
 
-export function createColima({ executable = 'colima', managedExecutable, dockerExecutable = 'docker',
+export function createColima({ executable = 'colima', managedExecutable, dockerExecutable = 'docker', incusConfigDirectory,
   environment = process.env, platform = process.platform }: ColimaOptions = {}) {
   const env = commandEnvironment(environment, platform);
+  const guestEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:CONTAINERD_|NERDCTL_|BUILDKIT_HOST$)/.test(key)));
+
+  async function incusEnvironment(): Promise<NodeJS.ProcessEnv> {
+    if (!incusConfigDirectory) return env;
+    await fs.mkdir(incusConfigDirectory, { recursive: true, mode: 0o700 });
+    return { ...env, INCUS_CONF: incusConfigDirectory, INCUS_GLOBAL_CONF: path.join(incusConfigDirectory, 'global') };
+  }
 
   async function resolveExecutable(): Promise<string> {
     if (!managedExecutable) return executable;
@@ -88,15 +113,25 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
     }
   }
 
-  async function run(args: string[], timeout: number, progress?: (line: string) => void): Promise<string> {
+  async function run(args: string[], timeout: number, progress?: (line: string) => void, commandEnv = env, input?: string): Promise<string> {
     try {
       const command = execFileAsync(await resolveExecutable(), args, {
-        env,
+        env: commandEnv,
         encoding: 'utf8',
         timeout,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true
       });
+      let inputResult: Promise<Error | undefined> | undefined;
+      if (input !== undefined) {
+        const stdin = command.child.stdin;
+        if (stdin) {
+          inputResult = new Promise((resolve) => {
+            stdin.once('error', resolve);
+            stdin.end(input, (error?: Error | null) => resolve(error ?? undefined));
+          });
+        } else inputResult = Promise.resolve(new Error('Colima command does not accept input'));
+      }
       if (progress) {
         for (const stream of [command.child.stdout, command.child.stderr]) {
           let pending = '';
@@ -113,6 +148,8 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
         }
       }
       const { stdout } = await command;
+      const inputError = await inputResult;
+      if (inputError) throw inputError;
       return stdout;
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
@@ -129,22 +166,22 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
     }
   }
 
-  async function components(): Promise<ComponentSnapshot> {
-    async function colimaVersion(): Promise<ComponentStatus> {
-      try {
-        const output = await run(['version'], 15_000);
-        const version = output.match(/^colima version\s+(\S+)/im)?.[1];
-        if (!version) throw new Error('Invalid Colima version output');
-        return { status: 'installed', version };
-      } catch (error) {
-        if (error instanceof ColimaError) {
-          if (error.key === 'errorMissing') return { status: 'missing' };
-          return { status: 'error', error: { key: error.key, parameters: error.parameters } };
-        }
-        return { status: 'error', error: { key: 'errorUnexpected', parameters: { detail: errorDetail(error) } } };
+  async function component(): Promise<ComponentStatus> {
+    try {
+      const output = await run(['version'], 15_000);
+      const version = output.match(/^colima version\s+(\S+)/im)?.[1];
+      if (!version) throw new Error('Invalid Colima version output');
+      return { status: 'installed', version };
+    } catch (error) {
+      if (error instanceof ColimaError) {
+        if (error.key === 'errorMissing') return { status: 'missing' };
+        return { status: 'error', error: { key: error.key, parameters: error.parameters } };
       }
+      return { status: 'error', error: { key: 'errorUnexpected', parameters: { detail: errorDetail(error) } } };
     }
+  }
 
+  async function components(): Promise<ComponentSnapshot> {
     async function buildxVersion(): Promise<ComponentStatus> {
       try {
         const { stdout } = await execFileAsync(dockerExecutable, ['buildx', 'version'], {
@@ -166,12 +203,58 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
       }
     }
 
-    const [colima, buildx] = await Promise.all([colimaVersion(), buildxVersion()]);
+    const [colima, buildx] = await Promise.all([component(), buildxVersion()]);
     return { colima, buildx };
   }
 
   return {
+    component,
     components,
+    async containerdVersion(profile: string): Promise<string> {
+      const output = await run(nerdctlArgs(profile, ['version', '--format', '{{json .Server}}']), 15_000, undefined, guestEnv);
+      const server: unknown = JSON.parse(output);
+      if (server && typeof server === 'object' && 'Components' in server && Array.isArray(server.Components)) {
+        const components: unknown[] = server.Components;
+        for (const component of components) {
+          if (component && typeof component === 'object' && 'Name' in component && component.Name === 'containerd' &&
+              'Version' in component && typeof component.Version === 'string' && component.Version.trim()) {
+            return component.Version.trim();
+          }
+        }
+      }
+      throw new Error('Nerdctl did not report the containerd server version');
+    },
+    async nerdctl(profile: string, args: string[], timeout = 30_000, progress?: (line: string) => void) {
+      try {
+        return await run(nerdctlArgs(profile, args), timeout, progress, guestEnv);
+      } catch (error) {
+        if (error instanceof ColimaError && typeof error.parameters.detail === 'string') {
+          throw new Error(error.parameters.detail, { cause: error });
+        }
+        throw error;
+      }
+    },
+    async nerdctlCommand(profile: string, args: string[]) {
+      return { file: await resolveExecutable(), args: nerdctlArgs(profile, args), env: guestEnv };
+    },
+    async nerdctlAuthenticated(profile: string, args: string[], credentials: { username: string; password: string },
+      progress?: (line: string) => void) {
+      const auth = Buffer.from(`${credentials.username}:${credentials.password}`, 'utf8').toString('base64');
+      const input = JSON.stringify({ auths: { 'https://index.docker.io/v1/': { auth } } });
+      const redact = (line: string) => line.replaceAll(credentials.password, '[redacted]').replaceAll(auth, '[redacted]');
+      try {
+        await run(['ssh', `--profile=${profile}`, '--', 'sudo', 'sh', '-c', registryConfigScript, 'sh', ...nerdctlGuestArgs(args)],
+          15 * 60_000, progress && ((line) => progress(redact(line))), guestEnv, input);
+        return '';
+      } catch (error) {
+        const detail = error instanceof ColimaError && typeof error.parameters.detail === 'string' ? error.parameters.detail : errorDetail(error);
+        throw new Error(redact(detail));
+      }
+    },
+    ssh: (profile: string, args: string[]) => run(['ssh', `--profile=${profile}`, '--', ...args], 15_000, undefined, guestEnv),
+    async sshCommand(profile: string, args: string[]) {
+      return { file: await resolveExecutable(), args: ['ssh', `--profile=${profile}`, '--', ...args], env: guestEnv };
+    },
     async snapshot(): Promise<ColimaSnapshot> {
       const [output, version] = await Promise.all([
         run(['list', '--json'], 30_000),
@@ -192,7 +275,7 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
         try {
           progress?.(instance.name, '');
           await run(['stop', `--profile=${instance.name}`], 30 * 60_000,
-            (detail) => progress?.(instance.name, detail));
+            (detail) => progress?.(instance.name, detail), baseColimaRuntime(instance.runtime) === 'incus' ? await incusEnvironment() : env);
         } catch (error) {
           const detail = error instanceof ColimaError && typeof error.parameters.detail === 'string'
             ? error.parameters.detail : errorDetail(error);
@@ -206,12 +289,36 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
       return /(?:^|\s)--registry-mirror(?:[=\s,]|$)/m.test(await run(['start', '--help'], 15_000));
     },
 
-    async perform(action: unknown, profile: unknown, progress?: (line: string) => void, mirrors: readonly string[] = []): Promise<void> {
-      const validated = validateColimaOperation(action, profile);
+    async perform(action: unknown, profile: unknown, { progress, mirrors = [], runtime, incus = false }: {
+      progress?: (line: string) => void;
+      mirrors?: readonly string[];
+      runtime?: unknown;
+      incus?: boolean;
+    } = {}): Promise<void> {
+      const validated = validateColimaOperation(action, profile, runtime);
       const command = validated.action === 'create' ? 'start' : validated.action;
       const flags = validated.action === 'delete' ? ['--data', '--force']
-        : validated.action === 'start' || validated.action === 'create' ? mirrors.map((mirror) => `--registry-mirror=${mirror}`) : [];
-      await run([command, `--profile=${validated.profile}`, ...flags], 30 * 60_000, progress);
+        : validated.action === 'start' || validated.runtime === 'docker' ? mirrors.map((mirror) => `--registry-mirror=${mirror}`) : [];
+      if (validated.action === 'create') {
+        flags.unshift(`--runtime=${validated.runtime}`);
+      }
+      const useIncus = validated.runtime === 'incus' || incus;
+      if (useIncus && command === 'start') {
+        flags.push('--activate=false', '--kubernetes=false');
+        if (platform === 'darwin') flags.push('--network-address=false', '--network-preferred-route=false', '--mount-inotify=false');
+      }
+      const target = `--profile=${validated.profile}`;
+      const commandEnv = useIncus ? await incusEnvironment() : env;
+      try {
+        await run([command, target, ...flags], 30 * 60_000, progress, commandEnv);
+      } catch (error) {
+        if (!useIncus || command !== 'start' || !(error instanceof ColimaError) || error.key !== 'errorCommand' ||
+            !/error starting incus:[^\r\n]*incus remote add[^\r\n]*\bEOF\b/i.test(String(error.parameters.detail))) throw error;
+        // Older Colima can leave a provisioned VM running before it registers Incus. A second start alone is ignored.
+        progress?.('Incus socket closed during first startup. Restarting the VM once to finish registration.');
+        await run(['stop', target], 30 * 60_000, progress, commandEnv);
+        await run(['start', target, ...flags.filter((flag) => !flag.startsWith('--runtime='))], 30 * 60_000, progress, commandEnv);
+      }
     }
   };
 }

@@ -27,7 +27,9 @@ function terminalSize(value: unknown): TerminalSize {
   throw new Error('Invalid terminal dimensions');
 }
 
-function launch(target: unknown, socketPath: string) {
+type TerminalCommand = { file: string; args: string[]; env: NodeJS.ProcessEnv };
+
+function launch(target: unknown, socketPath: string, containerCommand?: TerminalCommand): TerminalCommand {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: commandEnvironment().PATH, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
   if (target && typeof target === 'object' && 'kind' in target) {
     if (target.kind === 'local') {
@@ -36,6 +38,9 @@ function launch(target: unknown, socketPath: string) {
       return { file: shell, args: ['-l'], env };
     }
     if (target.kind === 'container' && 'containerId' in target) {
+      if (containerCommand) {
+        return { ...containerCommand, env: { ...containerCommand.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' } };
+      }
       delete env.DOCKER_CONTEXT;
       delete env.DOCKER_TLS;
       delete env.DOCKER_TLS_VERIFY;
@@ -70,13 +75,14 @@ export function createTerminalService(socketPath: () => string = () => defaultDo
   }
 
   return {
-    start(owner: number, id: unknown, target: unknown, size: unknown, emit: (event: TerminalEvent) => void) {
+    start(owner: number, id: unknown, target: unknown, size: unknown, emit: (event: TerminalEvent) => void,
+      containerCommand?: TerminalCommand) {
       const key = sessionId(id);
       const sessions = owners.get(owner) ?? new Map<number, IPty>();
       if (sessions.has(key)) throw new Error('Terminal session already exists');
       if (sessions.size >= terminalSessionLimit) throw new Error('Too many terminal sessions');
       const dimensions = terminalSize(size);
-      const { file, args, env } = launch(target, socketPath());
+      const { file, args, env } = launch(target, socketPath(), containerCommand);
       const pty = spawn(file, args, { ...dimensions, cwd: os.homedir(), env, name: 'xterm-256color' });
       sessions.set(key, pty);
       owners.set(owner, sessions);

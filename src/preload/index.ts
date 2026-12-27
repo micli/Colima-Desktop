@@ -37,7 +37,13 @@ const desktop: DesktopBridge = {
   platform: process.platform,
   snapshot: () => invoke<ColimaResult<ColimaSnapshot>>('colima:snapshot'),
   components: () => invoke<ColimaResult<ComponentSnapshot>>('colima:components'),
-  perform: (action, profile) => invoke<ColimaResult<void>>('colima:perform', action, profile),
+  containerdVersion: (profile) => invoke<ColimaResult<string>>('colima:containerd-version', profile),
+  incusVersion: (profile) => invoke<ColimaResult<string>>('incus:version', profile),
+  listIncusImages: () => invoke<Awaited<ReturnType<DesktopBridge['listIncusImages']>>>('incus:images'),
+  importIncusImage: (kind, reference) => invoke<ColimaResult<void>>('incus:import-image', kind, reference),
+  createIncusContainer: (fingerprint, name, start) => invoke<ColimaResult<void>>('incus:create-container', fingerprint, name, start),
+  removeIncusImage: (fingerprint) => invoke<ColimaResult<void>>('incus:remove-image', fingerprint),
+  perform: (...args) => invoke<ColimaResult<void>>('colima:perform', ...args),
   selectProfile: (profile) => invoke<ColimaResult<{ profile: string; socketPath: string }>>('colima:select-profile', profile),
   colimaOperation: () => invoke<ColimaOperation | null>('colima:operation'),
   onColimaOperation: (listener) => {
@@ -62,6 +68,7 @@ const desktop: DesktopBridge = {
   listHubTags: (repository, page) => invoke<ColimaResult<HubTagPage>>('hub:list-tags', repository, page),
   hubAccount: () => invoke<ColimaResult<string | null>>('hub:account'),
   startHubLogin: () => invoke<ColimaResult<void>>('hub:login-start'),
+  loginHubWithToken: (username, token) => invoke<ColimaResult<string>>('hub:login-token', username, token),
   cancelHubLogin: () => invoke<ColimaResult<void>>('hub:login-cancel'),
   onHubLoginEvent: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, event: HubLoginEvent) => listener(event);

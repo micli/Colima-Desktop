@@ -68,13 +68,13 @@ function record(value: unknown): value is Record<string, unknown> {
 function stringList(value: unknown, field: string): string[] {
   if (value === null || value === undefined) return [];
   if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
-    throw new Error(`Invalid Docker ${field}`);
+    throw new Error(`Invalid container ${field}`);
   }
   return value;
 }
 
-function resources(host: Docker.HostConfig): ContainerResources {
-  if (typeof host.CpuShares !== 'number' || !Number.isSafeInteger(host.CpuShares) || host.CpuShares < 0 ||
+export function containerResources(host: unknown): ContainerResources {
+  if (!record(host) || typeof host.CpuShares !== 'number' || !Number.isSafeInteger(host.CpuShares) || host.CpuShares < 0 ||
       typeof host.Memory !== 'number' || !Number.isSafeInteger(host.Memory) || host.Memory < 0 ||
       typeof host.MemorySwap !== 'number' || !Number.isSafeInteger(host.MemorySwap) || host.MemorySwap < -1) {
     throw new Error('Docker did not return valid container resource settings');
@@ -84,62 +84,78 @@ function resources(host: Docker.HostConfig): ContainerResources {
 
 function portMap(value: unknown): Record<string, unknown> {
   if (value === null || value === undefined) return {};
-  if (!record(value)) throw new Error('Invalid Docker port bindings');
+  if (!record(value)) throw new Error('Invalid container port bindings');
   return value;
 }
 
-function properties(info: Docker.ContainerInspectInfo): ContainerProperties {
-  if (!info.Config || !info.HostConfig || !Array.isArray(info.Mounts) ||
-      typeof info.Config.Image !== 'string' || typeof info.Image !== 'string' ||
-      (info.HostConfig.PublishAllPorts != null && typeof info.HostConfig.PublishAllPorts !== 'boolean')) {
-    throw new Error('Docker did not return complete container properties');
+export function containerPropertiesFromInspect(info: unknown, readOnly = false): ContainerProperties {
+  if (!record(info) || !record(info.Config) || !record(info.HostConfig)) {
+    throw new Error('Incomplete container properties');
   }
-  const configuredPorts = portMap(info.HostConfig.PortBindings);
-  const activePorts = portMap(info.NetworkSettings?.Ports);
-  const exposedPorts = portMap(info.Config.ExposedPorts);
+  const { Config: config, HostConfig: host, NetworkSettings: networkSettings } = info;
+  const { Image: image, WorkingDir: workingDirectory } = config;
+  const { NetworkMode: networkMode, PublishAllPorts: publishAllPorts } = host;
+  if (typeof image !== 'string' || typeof info.Image !== 'string' ||
+      (workingDirectory != null && typeof workingDirectory !== 'string') ||
+      (networkMode != null && typeof networkMode !== 'string') ||
+      (publishAllPorts != null && typeof publishAllPorts !== 'boolean') ||
+      (networkSettings != null && !record(networkSettings))) {
+    throw new Error('Incomplete container properties');
+  }
+  const configuredPorts = portMap(host.PortBindings);
+  const activePorts = portMap(networkSettings?.Ports);
+  const exposedPorts = portMap(config.ExposedPorts);
   const portNames = new Set([...Object.keys(exposedPorts), ...Object.keys(configuredPorts), ...Object.keys(activePorts)]);
   const ports = [...portNames].map((port) => {
     const active = activePorts[port];
     const value = Array.isArray(active) && active.length ? active : configuredPorts[port] ?? active;
     if (value === null || value === undefined) return { port, bindings: [] };
-    if (!Array.isArray(value)) throw new Error('Invalid Docker port bindings');
+    if (!Array.isArray(value)) throw new Error('Invalid container port bindings');
     const bindings = value.map((binding: unknown) => {
       if (!record(binding) || typeof binding.HostIp !== 'string' || typeof binding.HostPort !== 'string') {
-        throw new Error('Invalid Docker port binding');
+        throw new Error('Invalid container port binding');
       }
       return { hostIp: binding.HostIp, hostPort: binding.HostPort };
     });
     return { port, bindings };
   });
-  const networks = Object.entries(info.NetworkSettings?.Networks ?? {}).map(([name, network]) => {
-    if (!network || (network.IPAddress != null && typeof network.IPAddress !== 'string') ||
+  const networkMap = networkSettings?.Networks;
+  if (networkMap != null && !record(networkMap)) throw new Error('Invalid container network details');
+  const networks = Object.entries(networkMap ?? {}).map(([name, network]) => {
+    if (!record(network) || (network.IPAddress != null && typeof network.IPAddress !== 'string') ||
         (network.GlobalIPv6Address != null && typeof network.GlobalIPv6Address !== 'string')) {
-      throw new Error('Invalid Docker network details');
+      throw new Error('Invalid container network details');
     }
-    return { name, addresses: [network.IPAddress, network.GlobalIPv6Address].filter((address) => typeof address === 'string' && !!address) };
+    return { name, addresses: [network.IPAddress, network.GlobalIPv6Address].filter((address): address is string =>
+      typeof address === 'string' && !!address) };
   });
-  const mounts = info.Mounts.map((mount) => {
-    if (!mount || typeof mount.Type !== 'string' || typeof mount.Source !== 'string' ||
-        typeof mount.Destination !== 'string' || typeof mount.RW !== 'boolean') {
-      throw new Error('Invalid Docker mount details');
+  const rawMounts = readOnly && info.Mounts == null ? [] : info.Mounts;
+  if (!Array.isArray(rawMounts)) throw new Error('Invalid container mount details');
+  const mounts = rawMounts.map((mount: unknown) => {
+    if (!record(mount) || typeof mount.Type !== 'string' || typeof mount.Destination !== 'string' ||
+        (typeof mount.Source !== 'string' && !(readOnly && mount.Source === undefined)) ||
+        (typeof mount.RW !== 'boolean' && !(readOnly && mount.RW === undefined))) {
+      throw new Error('Invalid container mount details');
     }
     return {
       type: mount.Type, name: typeof mount.Name === 'string' ? mount.Name : null,
-      source: mount.Source, destination: mount.Destination, readOnly: !mount.RW
+      source: typeof mount.Source === 'string' ? mount.Source : '', destination: mount.Destination, readOnly: mount.RW !== true
     };
   });
-  const entrypoint = info.Config.Entrypoint;
+  const entrypoint = config.Entrypoint;
+  const command = readOnly && config.Cmd == null && entrypoint == null && typeof info.Path === 'string' && info.Path
+    ? [info.Path, ...stringList(info.Args, 'process arguments')] : stringList(config.Cmd, 'command');
   return {
-    image: info.Config.Image, imageId: info.Image, networkMode: info.HostConfig.NetworkMode ?? '',
-    publishAllPorts: info.HostConfig.PublishAllPorts === true,
-    networks, ports, mounts, environment: stringList(info.Config.Env, 'environment'),
+    image, imageId: info.Image, networkMode: networkMode ?? '',
+    publishAllPorts: publishAllPorts === true,
+    networks, ports, mounts, environment: stringList(config.Env, 'environment'),
     entrypoint: typeof entrypoint === 'string' ? [entrypoint] : stringList(entrypoint, 'entrypoint'),
-    command: stringList(info.Config.Cmd, 'command'), workingDirectory: info.Config.WorkingDir ?? '',
-    resources: resources(info.HostConfig)
+    command, workingDirectory: workingDirectory ?? '',
+    resources: readOnly ? null : containerResources(host)
   };
 }
 
-function resourceChanges(value: unknown): ContainerResourceChanges {
+export function validateContainerResourceChanges(value: unknown): ContainerResourceChanges {
   if (!record(value) || !Object.keys(value).length ||
       Object.keys(value).some((key) => key !== 'cpuShares' && key !== 'memoryBytes')) {
     throw new Error('Invalid container resource changes');
@@ -159,6 +175,16 @@ function resourceChanges(value: unknown): ContainerResourceChanges {
     changes.memoryBytes = value.memoryBytes;
   }
   return changes;
+}
+
+export function validateExpectedResources(value: unknown): ContainerResources {
+  if (!record(value) || typeof value.cpuShares !== 'number' || !Number.isSafeInteger(value.cpuShares) ||
+      value.cpuShares < 0 || typeof value.memoryBytes !== 'number' || !Number.isSafeInteger(value.memoryBytes) ||
+      value.memoryBytes < 0 || typeof value.memorySwapBytes !== 'number' ||
+      !Number.isSafeInteger(value.memorySwapBytes) || value.memorySwapBytes < -1) {
+    throw new Error('Invalid expected container resources');
+  }
+  return { cpuShares: value.cpuShares, memoryBytes: value.memoryBytes, memorySwapBytes: value.memorySwapBytes };
 }
 
 function updateWarnings(value: unknown): string[] {
@@ -376,22 +402,17 @@ export function createDockerService(socketPath = defaultDockerSocket) {
     },
 
     async containerProperties(id: unknown): Promise<ContainerProperties> {
-      return properties(await docker.getContainer(containerId(id)).inspect());
+      return containerPropertiesFromInspect(await docker.getContainer(containerId(id)).inspect());
     },
 
     async updateContainerResources(id: unknown, expected: unknown, value: unknown): Promise<ContainerResourceUpdateResult> {
       const container = docker.getContainer(containerId(id));
-      const changes = resourceChanges(value);
-      if (!record(expected) || typeof expected.cpuShares !== 'number' || !Number.isSafeInteger(expected.cpuShares) ||
-          expected.cpuShares < 0 || typeof expected.memoryBytes !== 'number' || !Number.isSafeInteger(expected.memoryBytes) ||
-          expected.memoryBytes < 0 || typeof expected.memorySwapBytes !== 'number' ||
-          !Number.isSafeInteger(expected.memorySwapBytes) || expected.memorySwapBytes < -1) {
-        throw new Error('Invalid expected container resources');
-      }
-      const previous = resources((await container.inspect()).HostConfig);
-      if ((changes.cpuShares !== undefined && previous.cpuShares !== expected.cpuShares) ||
-          (changes.memoryBytes !== undefined && (previous.memoryBytes !== expected.memoryBytes ||
-            previous.memorySwapBytes !== expected.memorySwapBytes))) {
+      const changes = validateContainerResourceChanges(value);
+      const expectedResources = validateExpectedResources(expected);
+      const previous = containerResources((await container.inspect()).HostConfig);
+      if ((changes.cpuShares !== undefined && previous.cpuShares !== expectedResources.cpuShares) ||
+          (changes.memoryBytes !== undefined && (previous.memoryBytes !== expectedResources.memoryBytes ||
+            previous.memorySwapBytes !== expectedResources.memorySwapBytes))) {
         throw new Error('Container resources changed outside the application; reload before saving');
       }
       const options: { CpuShares?: number; Memory?: number } = {};
@@ -404,7 +425,7 @@ export function createDockerService(socketPath = defaultDockerSocket) {
         return { status: 'unverified', detail: errorDetail(error), warnings: [] };
       }
       try {
-        const current = resources((await container.inspect()).HostConfig);
+        const current = containerResources((await container.inspect()).HostConfig);
         const unapplied: (keyof ContainerResourceChanges)[] = [];
         if (changes.cpuShares !== undefined && changes.cpuShares !== current.cpuShares) unapplied.push('cpuShares');
         if (changes.memoryBytes !== undefined && changes.memoryBytes !== current.memoryBytes) unapplied.push('memoryBytes');

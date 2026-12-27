@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { isMap, parseDocument } from 'yaml';
+import type { ColimaRuntime } from '../../colimaProfiles';
 import { defaultRegistryMirrors, registryMirrorLimit, validRegistryMirror } from '../../registryMirrors';
 import type { ColimaSettings, ColimaSettingsChanges } from '../../types';
 
@@ -32,6 +33,43 @@ export async function configDirectory(home: string, environment: NodeJS.ProcessE
   return legacy;
 }
 
+export async function checkIncusStart(profile: string, create: boolean, home = os.homedir(), environment = process.env,
+  platform = process.platform): Promise<void> {
+  const root = await configDirectory(home, environment, platform);
+  const lima = environment.LIMA_HOME || path.join(root, '_lima');
+  const id = profile === 'default' ? 'colima' : `colima-${profile}`;
+  const state = path.join(lima, id, 'colima.yaml');
+  if (create) {
+    if (await exists(path.join(lima, '_disks', id)) || await exists(state)) {
+      throw new Error('This name has retained Colima data. Use a different name or recover the instance in a terminal.');
+    }
+    return;
+  }
+  if (platform !== 'darwin') return;
+  const config = parseDocument(await fs.readFile(state, 'utf8'), { uniqueKeys: true });
+  if (config.errors.length || !isMap(config.contents)) throw new Error('Cannot verify the Incus VM network configuration');
+  if (config.getIn(['network', 'address']) === true) throw new Error('This Incus instance uses direct host networking. Start it in a terminal to handle any administrator prompt.');
+}
+
+export async function inheritsIncusRuntime(profile: string, home = os.homedir(), environment = process.env,
+  platform = process.platform): Promise<boolean> {
+  const root = await configDirectory(home, environment, platform);
+  for (const file of [path.join(root, profile, 'colima.yaml'), path.join(root, '_templates', 'default.yaml')]) {
+    let text: string;
+    try {
+      text = await fs.readFile(file, 'utf8');
+    } catch (error) {
+      if (missing(error)) continue;
+      throw error;
+    }
+    const config = parseDocument(text, { uniqueKeys: true });
+    if (config.errors.length || !isMap(config.contents)) throw new Error('Cannot verify the Colima runtime configuration');
+    const runtime = config.get('runtime');
+    if (typeof runtime === 'string' && runtime) return runtime === 'incus';
+  }
+  return false;
+}
+
 function record(value: unknown, name: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid ${name} configuration`);
   return value as Record<string, unknown>;
@@ -46,7 +84,9 @@ export async function newProfileUsesDefaultMirrors(options: {
   home?: string;
   environment?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  runtime?: ColimaRuntime;
 } = {}): Promise<boolean> {
+  if (options.runtime && options.runtime !== 'docker') return false;
   const directory = await configDirectory(options.home ?? os.homedir(), options.environment ?? process.env, options.platform ?? process.platform);
   let text: string;
   try {
@@ -59,7 +99,8 @@ export async function newProfileUsesDefaultMirrors(options: {
   if (document.errors.length) throw document.errors[0];
   if (!isMap(document.contents)) throw new Error('Colima template must be a YAML mapping');
   const data = record(document.toJS({ maxAliasCount: 100 }), 'Colima template');
-  if (data.runtime != null && data.runtime !== 'docker') return false;
+  const runtime = options.runtime ?? data.runtime;
+  if (runtime != null && runtime !== 'docker') return false;
   const docker = data.docker == null ? {} : record(data.docker, 'Docker');
   return !Object.hasOwn(docker, 'registry-mirrors');
 }

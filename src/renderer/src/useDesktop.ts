@@ -1,19 +1,28 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { managementRuntime } from '../../colimaProfiles';
 import { errorDetail } from '../../errors';
 import { resolveLocale } from '../../i18n';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
-import type { ColimaAction, ColimaGuide, ColimaInstallStage, ColimaOperation, ColimaResult, ColimaSnapshot, ComponentSnapshot, ContainerAction, ContainerCreateRequest, ContainerCreateResult, ContainerCreateStage, ContainerMetrics, ContainerSummary, DesktopBridge, DesktopTheme, ImageTarget, ImageTransferProgress, LocalizedMessage } from '../../types';
+import type { ColimaAction, ColimaGuide, ColimaInstallStage, ColimaOperation, ColimaOperationArgs, ColimaResult, ColimaSnapshot, ComponentSnapshot, ContainerAction, ContainerCreateRequest, ContainerCreateResult, ContainerCreateStage, ContainerMetrics, ContainerSummary, DesktopBridge, DesktopTheme, ImageTarget, ImageTransferProgress, LocalizedMessage } from '../../types';
 
 const languageStorageKey = 'colima-desktop-language';
 const themeStorageKey = 'colima-desktop-theme';
 const transientNotices = new Set<TranslationKey>(['started', 'stoppedNotice', 'profileCreated', 'profileDeleted', 'containerActionComplete']);
 const noticeDuration = 5_000;
+const installStageKeys: Record<ColimaInstallStage, TranslationKey> = {
+  checking: 'installChecking',
+  dependencies: 'installDependencies',
+  colima: 'installDownloadingColima',
+  buildx: 'installDownloadingBuildx',
+  verifying: 'installVerifying'
+};
 
 interface OperationDisplay {
   message: LocalizedMessage;
   detail?: string;
   transfer?: ImageTransferProgress;
+  transferMeasurement?: { layer: string; current: number; total: number };
   download?: { current: number; total: number };
   lines?: string[];
 }
@@ -21,6 +30,15 @@ interface OperationDisplay {
 function appendLine(lines: string[] | undefined, detail: string | undefined): string[] {
   if (!detail || lines?.[lines.length - 1] === detail) return lines ?? [];
   return [...(lines ?? []).slice(-499), detail];
+}
+
+function transferState(previous: OperationDisplay | null, transfer: ImageTransferProgress) {
+  const { layer, current, total } = transfer;
+  return {
+    transfer,
+    transferMeasurement: layer && current !== undefined && total !== undefined && current >= 0 && total > 0 && current <= total
+      ? { layer, current, total } : previous?.transferMeasurement
+  };
 }
 
 function message(key: TranslationKey, parameters: TranslationParameters = {}): LocalizedMessage {
@@ -81,6 +99,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
   const [themeError, setThemeError] = useState<LocalizedMessage | null>(null);
   const [snapshot, setSnapshot] = useState<ColimaSnapshot | null>(null);
   const [components, setComponents] = useState<ComponentSnapshot | null>(null);
+  const [runtimeVersion, setRuntimeVersion] = useState<{ profile: string; runtime: 'containerd' | 'incus'; result: ColimaResult<string> } | null>(null);
   const [componentsError, setComponentsError] = useState<LocalizedMessage | null>(null);
   const [loadError, setLoadError] = useState<LocalizedMessage | null>(null);
   const [containers, setContainers] = useState<ContainerSummary[] | null>(null);
@@ -162,7 +181,16 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
       setSnapshot(current);
       setLoadError(null);
       const selected = current.instances.find((instance) => instance.name === activeProfileRef.current);
-      if (selected?.status !== 'Running' || typeof selected.runtime === 'string' && selected.runtime !== 'docker') {
+      const runtime = selected ? managementRuntime(selected.runtime) : null;
+      if (selected?.status === 'Running' && (runtime === 'containerd' || runtime === 'incus')) {
+        const profile = selected.name;
+        const updateVersion = (result: ColimaResult<string>) => {
+          if (mountedRef.current && request === requestRef.current) setRuntimeVersion({ profile, runtime, result });
+        };
+        const version = runtime === 'incus' ? bridge.incusVersion(profile) : bridge.containerdVersion(profile);
+        void version.then(updateVersion, (error: unknown) => updateVersion({ error: errorMessage(error) }));
+      } else setRuntimeVersion(null);
+      if (selected?.status !== 'Running' || !runtime) {
         setContainers(null);
         setMetrics(null);
         setContainerError(null);
@@ -184,6 +212,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
         setContainerError(errorMessage(error));
         return;
       }
+      if (runtime === 'incus') return;
       try {
         const currentMetrics = unwrap(await bridge.containerMetrics());
         if (!mountedRef.current || request !== requestRef.current) return;
@@ -338,7 +367,8 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     }
   }
 
-  async function perform(action: ColimaAction, profile: string) {
+  async function perform(...args: ColimaOperationArgs) {
+    const [action, profile] = args;
     if (busyRef.current || externalBusyRef.current) return;
     requestRef.current++;
     busyRef.current = true;
@@ -349,7 +379,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     let completed = false;
     try {
       if (!bridge) throw new LocalizedError(message('errorBridge'));
-      unwrap(await bridge.perform(action, profile));
+      unwrap(await bridge.perform(...args));
       completed = true;
       if (action === 'create') await setProfile(profile);
       if (action === 'delete' && profile === activeProfileRef.current) await setProfile('default');
@@ -383,16 +413,9 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     let unsubscribe: (() => void) | undefined;
     try {
       if (!bridge) throw new LocalizedError(message('errorBridge'));
-      const stageKeys: Record<ColimaInstallStage, TranslationKey> = {
-        checking: 'installChecking',
-        dependencies: 'installDependencies',
-        colima: 'installDownloadingColima',
-        buildx: 'installDownloadingBuildx',
-        verifying: 'installVerifying'
-      };
       unsubscribe = bridge.onColimaInstallProgress(({ stage, detail, current, total }) => {
         if (mountedRef.current) setOperation((previous) => ({
-          message: message(stageKeys[stage]),
+          message: message(installStageKeys[stage]),
           lines: appendLine(previous?.lines, detail),
           ...(current !== undefined && total !== undefined ? { download: { current, total } } : {})
         }));
@@ -480,7 +503,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
         if (mountedRef.current) setOperation((previous) => ({
           message: message(stage === 'pulling' ? 'pullingImage' : stage === 'starting' ? 'startingContainer' : 'creatingContainer'),
           lines: appendLine(previous?.lines, pull ? [pull.layer, pull.status].filter(Boolean).join(': ') : undefined),
-          ...(stage === 'pulling' && pull ? { transfer: pull } : {})
+          ...(stage === 'pulling' && pull ? transferState(previous, pull) : {})
         }));
       });
       return await bridge.createContainer(options);
@@ -527,7 +550,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
       if (!bridge) throw new LocalizedError(message('errorBridge'));
       const onProgress = (transfer: ImageTransferProgress) => {
         if (mountedRef.current) setOperation((previous) => ({
-          message: label, transfer,
+          message: label, ...transferState(previous, transfer),
           lines: appendLine(previous?.lines, [transfer.layer, transfer.status].filter(Boolean).join(': '))
         }));
       };
@@ -599,6 +622,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     }
   }
 
+  const install = colimaOperation?.action === 'create' ? colimaOperation.install : undefined;
   return {
     locale: language.locale,
     theme: theme.value,
@@ -606,6 +630,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     activeProfile,
     socketPath,
     components,
+    runtimeVersion,
     componentsError,
     containers,
     containerError,
@@ -621,11 +646,14 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
     installing,
     busy: operationBusy,
     operation: colimaOperation ? {
-      message: colimaOperation.action === 'quit' ? message('stoppingOnQuit')
+      message: install ? message(installStageKeys[install.stage])
+        : colimaOperation.action === 'quit' ? message('stoppingOnQuit')
         : message(operationKey(colimaOperation.action), { name: colimaOperation.profile }),
       detail: colimaOperation.action === 'quit' && colimaOperation.profile
         ? [colimaOperation.profile, colimaOperation.detail].filter(Boolean).join(': ') : colimaOperation.detail,
-      lines: colimaState.lines
+      lines: colimaState.lines,
+      ...(install?.current !== undefined && install.total !== undefined
+        ? { download: { current: install.current, total: install.total } } : {})
     } : operation ?? (colimaRefreshing ? { message: message('refreshingOperation') } : null),
     search,
     changeLanguage,

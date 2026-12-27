@@ -10,11 +10,12 @@ import { errorDetail } from '../../errors';
 
 const sessionLimit = 4;
 
+export type ContainerLogSource = (options: { follow: boolean; tail: number | 'all'; until?: string },
+  signal: AbortSignal) => Promise<AsyncIterable<string>>;
+
 interface Session {
-  container: string;
-  socketPath: string;
+  open: ContainerLogSource;
   controller: AbortController;
-  tty: boolean;
   historyLoading: boolean;
   resume?: () => void;
 }
@@ -149,25 +150,34 @@ export function createContainerLogService(socket: string | (() => string) = defa
   }
 
   return {
-    async start(owner: number, value: unknown, target: unknown, emit: (event: ContainerLogEvent) => void): Promise<void> {
+    async start(owner: number, value: unknown, target: unknown, emit: (event: ContainerLogEvent) => void,
+      source?: ContainerLogSource): Promise<void> {
       const id = sessionId(value);
-      const container = containerId(target);
       const sessions = owners.get(owner) ?? new Map<number, Session>();
       if (sessions.has(id)) throw new Error('Log session already exists');
       if (sessions.size >= sessionLimit) throw new Error('Too many log sessions');
       const socketPath = typeof socket === 'function' ? socket() : socket;
-      const docker = new Docker({ socketPath, timeout: 10_000 });
-      const session: Session = { container, socketPath, controller: new AbortController(), tty: false, historyLoading: false };
+      const controller = new AbortController();
+      let tty: boolean | undefined;
+      const open: ContainerLogSource = source ?? (async (options, signal) => {
+        const container = containerId(target);
+        if (tty === undefined) {
+          const details = await new Docker({ socketPath, timeout: 10_000 }).getContainer(container).inspect({ abortSignal: signal });
+          if (typeof details.Config?.Tty !== 'boolean') throw new Error('Container TTY setting is unavailable');
+          tty = details.Config.Tty;
+        }
+        return decodeContainerLogs(await openLogs(socketPath, container, {
+          ...options, until: options.until ? unixTimestamp(options.until) : undefined
+        }, signal), tty);
+      });
+      const session: Session = { open, controller, historyLoading: false };
       sessions.set(id, session);
       owners.set(owner, sessions);
       try {
-        const details = await docker.getContainer(container).inspect({ abortSignal: session.controller.signal });
-        if (typeof details.Config?.Tty !== 'boolean') throw new Error('Container TTY setting is unavailable');
-        session.tty = details.Config.Tty;
-        const response = await openLogs(socketPath, container, { follow: true, tail: containerLogPageSize }, session.controller.signal);
+        const stream = await session.open({ follow: true, tail: containerLogPageSize }, session.controller.signal);
         void (async () => {
           try {
-            for await (const data of decodeContainerLogs(response, session.tty)) {
+            for await (const data of stream) {
               if (session.controller.signal.aborted) return;
               await new Promise<void>((resolve) => {
                 session.resume = resolve;
@@ -199,11 +209,11 @@ export function createContainerLogService(socket: string | (() => string) = defa
       session.historyLoading = true;
       try {
         // File-based Docker drivers can apply tail before until; retain the page locally instead.
-        const response = await openLogs(session.socketPath, session.container, {
-          follow: false, tail: 'all', until: unixTimestamp(cursor.timestamp)
+        const stream = await session.open({
+          follow: false, tail: 'all', until: cursor.timestamp
         }, session.controller.signal);
         const history = new ContainerLogHistory(cursor);
-        for await (const chunk of decodeContainerLogs(response, session.tty)) {
+        for await (const chunk of stream) {
           history.append(chunk);
         }
         return history.finish();

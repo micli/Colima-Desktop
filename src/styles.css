@@ -38,6 +38,7 @@ body[data-platform="win32"] .topbar { padding-right: max(24px, calc(100vw - env(
 .topbar-right { display: flex; align-items: center; gap: 22px; }
 .topbar-controls { display: flex; align-items: center; gap: 7px; -webkit-app-region: no-drag; }
 .topbar-status { display: inline-flex; align-items: center; gap: 7px; margin-right: 4px; color: #e7efff; font-size: 11px; white-space: nowrap; }
+.topbar-profile { display: inline-flex; gap: 3px; }
 .topbar-profile-name { max-width: 125px; overflow: hidden; text-overflow: ellipsis; }
 .topbar-button { display: inline-flex; align-items: center; gap: 4px; padding: 5px 8px; border: 1px solid #ffffff66; border-radius: 5px; background: #ffffff1a; color: #fff; font-size: 11px; }
 .topbar-button:hover:not(:disabled) { background: #ffffff33; }

@@ -29,6 +29,7 @@ interface Props {
   locale: Locale;
   bridge: DesktopBridge | undefined;
   available: boolean;
+  containerd: boolean;
   loading: boolean;
   stopped: boolean;
   busy: boolean;
@@ -42,7 +43,7 @@ interface Props {
   pullPublicHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
 }
 
-export function Images({ t, locale, bridge, available, loading, stopped, busy, onScopeLock, runImage: runSelectedImage, pushImage, onContainerChanged, hubAccount, onHubSignIn, pullHubImage, pullPublicHubImage }: Props) {
+export function Images({ t, locale, bridge, available, containerd, loading, stopped, busy, onScopeLock, runImage: runSelectedImage, pushImage, onContainerChanged, hubAccount, onHubSignIn, pullHubImage, pullPublicHubImage }: Props) {
   const columnPicker = useDismissableDetails();
   const [images, setImages] = useState<ImageSummary[] | null>(null);
   const [loadingImages, setLoadingImages] = useState(false);
@@ -254,6 +255,7 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
       <button id="pull-image" ref={pullButton} className="button button-primary" type="button" disabled={busy || working || !available}
         onClick={() => { setNotice(null); setActionError(null); setPullOpen(true); }}><Icon name="download" /><span>{t('pullImage')}</span></button>
     </div>
+    {containerd && <p className="instance-scope-hint">{t('containerdNamespaceHint')}</p>}
     <div className="image-tabs" role="tablist" aria-label={t('images')} onKeyDown={tabListKeys}>
       <button id="local-images-tab" role="tab" aria-selected={tab === 'local'} aria-controls="local-images-panel" tabIndex={tab === 'local' ? 0 : -1}
         className={`image-tab${tab === 'local' ? ' active' : ''}`} type="button" onClick={() => setTab('local')}>{t('localImages')}</button>

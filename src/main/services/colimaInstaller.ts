@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { isMap, parseDocument } from 'yaml';
+import type { CreatableColimaRuntime } from '../../colimaProfiles';
 import { errorDetail } from '../../errors';
 import type { ColimaInstallProgress, ColimaInstallResult } from '../../types';
 import { commandEnvironment } from './colimaService';
@@ -154,12 +155,12 @@ function versionFromOutput(output: string, program: string): string {
   return version;
 }
 
-async function vmConfiguration(file: string): Promise<{ vmType?: string; arch?: string }> {
+async function vmConfiguration(file: string): Promise<{ vmType?: string; arch?: string } | null> {
   let text: string;
   try {
     text = await fs.readFile(file, 'utf8');
   } catch (error) {
-    if (isMissing(error)) return {};
+    if (isMissing(error)) return null;
     throw error;
   }
   const document = parseDocument(text, { uniqueKeys: true });
@@ -174,7 +175,7 @@ async function vmConfiguration(file: string): Promise<{ vmType?: string; arch?: 
 }
 
 async function requiredQemu(
-  platform: NodeJS.Platform, architecture: string, env: NodeJS.ProcessEnv, run: Runner
+  platform: NodeJS.Platform, architecture: string, env: NodeJS.ProcessEnv, run: Runner, profile: string
 ): Promise<string | null> {
   let supportsVz = false;
   if (platform === 'darwin') {
@@ -184,11 +185,13 @@ async function requiredQemu(
   }
 
   const directory = await configDirectory(env.HOME || os.homedir(), env, platform);
-  const profile = await vmConfiguration(path.join(directory, 'default', 'colima.yaml'));
-  const state = await vmConfiguration(path.join(env.LIMA_HOME || path.join(directory, '_lima'), 'colima', 'colima.yaml'));
-  const vmType = state.vmType || profile.vmType || (supportsVz ? 'vz' : 'qemu');
+  const configuration = await vmConfiguration(path.join(directory, profile, 'colima.yaml')) ??
+    await vmConfiguration(path.join(directory, '_templates', 'default.yaml'));
+  const instance = profile === 'default' ? 'colima' : `colima-${profile}`;
+  const state = await vmConfiguration(path.join(env.LIMA_HOME || path.join(directory, '_lima'), instance, 'colima.yaml'));
+  const vmType = state?.vmType || configuration?.vmType || (supportsVz ? 'vz' : 'qemu');
   const host = architecture === 'x64' ? 'x86_64' : 'aarch64';
-  const configuredArch = state.arch || profile.arch;
+  const configuredArch = state?.arch || configuration?.arch;
   let guest = host;
   if (configuredArch) {
     if (['x86_64', 'amd', 'amd64', 'x86', 'x64'].includes(configuredArch)) guest = 'x86_64';
@@ -207,50 +210,86 @@ export function createColimaInstaller({
   request = fetch,
   run = runCommand
 }: InstallerOptions) {
+  const env = commandEnvironment(environment, platform);
+
+  async function installDependencies(profile: string, runtime: CreatableColimaRuntime, progress: Progress): Promise<void> {
+    progress({ stage: 'checking' });
+    const qemu = await requiredQemu(platform, architecture, env, run, profile);
+    const dependencies = [
+      { formula: 'lima', commands: ['lima', 'limactl'] },
+      ...(qemu ? [{ formula: 'qemu', commands: ['qemu-img', qemu] }] : []),
+      ...(runtime === 'containerd' ? [] : [{ formula: runtime, commands: [runtime] }])
+    ];
+    const missing: string[] = [];
+    for (const dependency of dependencies) {
+      for (const command of dependency.commands) {
+        try {
+          await run(command, ['--version'], env, 10_000);
+        } catch (error) {
+          if (!isMissing(error)) throw new Error(`Unable to run ${command}: ${errorDetail(error)}`);
+          if (!missing.includes(dependency.formula)) missing.push(dependency.formula);
+        }
+      }
+    }
+    if (missing.length === 0) return;
+    progress({ stage: 'dependencies', detail: missing.join(', ') });
+    const brewEnv = { ...env, NONINTERACTIVE: '1', HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_CLEANUP: '1' };
+    try {
+      await run('brew', ['install', ...missing], brewEnv, 45 * 60_000,
+        (detail) => progress({ stage: 'dependencies', detail }));
+    } catch (error) {
+      if (isMissing(error)) {
+        throw new Error(`Homebrew is required to install ${missing.join(', ')}. Install it from https://brew.sh/ or install these dependencies yourself, then retry.`);
+      }
+      throw new Error(`Homebrew could not install ${missing.join(', ')}: ${errorDetail(error)}`);
+    }
+    for (const dependency of dependencies.filter((item) => missing.includes(item.formula))) {
+      for (const command of dependency.commands) {
+        try {
+          await run(command, ['--version'], env, 10_000);
+        } catch (error) {
+          throw new Error(`Homebrew installed ${dependency.formula}, but ${command} is unavailable: ${errorDetail(error)}`);
+        }
+      }
+    }
+  }
+
+  async function stageColima(asset: string, file: string, progress: Progress): Promise<string> {
+    progress({ stage: 'colima' });
+    const version = await downloadRelease('abiosoft/colima', () => asset, file, request,
+      (current, total) => progress({ stage: 'colima', current, total }));
+    const downloaded = versionFromOutput(await run(file, ['version'], env, 15_000), 'Colima');
+    if (downloaded !== version) throw new Error('Downloaded Colima version does not match the release');
+    return version;
+  }
+
+  async function withStagingDirectory<T>(use: (directory: string) => Promise<T>): Promise<T> {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    const temporaryDirectory = await fs.mkdtemp(path.join(directory, '.colima-install-'));
+    try {
+      return await use(temporaryDirectory);
+    } finally {
+      await fs.rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  }
+
   return {
+    async prepareInstance(profile: string, runtime: CreatableColimaRuntime, installColima: boolean, progress: Progress): Promise<void> {
+      const names = platformNames(platform, architecture);
+      await installDependencies(profile, runtime, progress);
+      if (installColima) {
+        await withStagingDirectory(async (temporaryDirectory) => {
+          const file = path.join(temporaryDirectory, 'colima');
+          await stageColima(names.colima, file, progress);
+          progress({ stage: 'verifying' });
+          await fs.rename(file, path.join(directory, 'colima'));
+        });
+      }
+    },
+
     async install(progress: Progress = () => {}): Promise<ColimaInstallResult> {
       const names = platformNames(platform, architecture);
-      const env = commandEnvironment(environment, platform);
-      progress({ stage: 'checking' });
-      const qemu = await requiredQemu(platform, architecture, env, run);
-      const dependencies = [
-        { formula: 'lima', commands: ['lima', 'limactl'] },
-        ...(qemu ? [{ formula: 'qemu', commands: ['qemu-img', qemu] }] : []),
-        { formula: 'docker', commands: ['docker'] }
-      ];
-      const missing: string[] = [];
-      for (const dependency of dependencies) {
-        for (const command of dependency.commands) {
-          try {
-            await run(command, ['--version'], env, 10_000);
-          } catch (error) {
-            if (!isMissing(error)) throw new Error(`Unable to run ${command}: ${errorDetail(error)}`);
-            if (!missing.includes(dependency.formula)) missing.push(dependency.formula);
-          }
-        }
-      }
-      if (missing.length) {
-        progress({ stage: 'dependencies', detail: missing.join(', ') });
-        const brewEnv = { ...env, NONINTERACTIVE: '1', HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_CLEANUP: '1' };
-        try {
-          await run('brew', ['install', ...missing], brewEnv, 45 * 60_000,
-            (detail) => progress({ stage: 'dependencies', detail }));
-        } catch (error) {
-          if (isMissing(error)) {
-            throw new Error(`Homebrew is required to install ${missing.join(', ')}. Install it from https://brew.sh/ or install these dependencies yourself, then retry.`);
-          }
-          throw new Error(`Homebrew could not install ${missing.join(', ')}: ${errorDetail(error)}`);
-        }
-        for (const dependency of dependencies.filter((item) => missing.includes(item.formula))) {
-          for (const command of dependency.commands) {
-            try {
-              await run(command, ['--version'], env, 10_000);
-            } catch (error) {
-              throw new Error(`Homebrew installed ${dependency.formula}, but ${command} is unavailable: ${errorDetail(error)}`);
-            }
-          }
-        }
-      }
+      await installDependencies('default', 'docker', progress);
 
       const dockerConfig = env.DOCKER_CONFIG || path.join(env.HOME || os.homedir(), '.docker');
       const plugin = path.resolve(dockerConfig, 'cli-plugins', 'docker-buildx');
@@ -269,15 +308,9 @@ export function createColimaInstaller({
         throw new Error(`Docker Buildx at ${plugin} is not usable and will not be overwritten: ${errorDetail(existingBuildxError)}`);
       }
       const reuseBuildx = !!existingBuildx && !managedPlugin;
-      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-      const temporaryDirectory = await fs.mkdtemp(path.join(directory, '.colima-install-'));
-      try {
+      return withStagingDirectory(async (temporaryDirectory) => {
         const colimaFile = path.join(temporaryDirectory, 'colima');
-        progress({ stage: 'colima' });
-        const version = await downloadRelease('abiosoft/colima', () => names.colima, colimaFile, request,
-          (current, total) => progress({ stage: 'colima', current, total }));
-        const downloadedColima = versionFromOutput(await run(colimaFile, ['version'], env, 15_000), 'Colima');
-        if (downloadedColima !== version) throw new Error('Downloaded Colima version does not match the release');
+        const version = await stageColima(names.colima, colimaFile, progress);
 
         let installedBuildx = existingBuildx;
         if (!reuseBuildx) {
@@ -300,9 +333,7 @@ export function createColimaInstaller({
         }
         await fs.rename(colimaFile, path.join(directory, 'colima'));
         return { version, buildxVersion: actualBuildx, buildxExisting: reuseBuildx };
-      } finally {
-        await fs.rm(temporaryDirectory, { recursive: true, force: true });
-      }
+      });
     }
   };
 }

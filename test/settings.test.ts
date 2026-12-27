@@ -233,6 +233,8 @@ test('respects custom registry mirrors and runtimes in new instance templates', 
     fs.writeFileSync(file, text);
     assert.equal(await newProfileUsesDefaultMirrors(options), expected);
   }
+  fs.writeFileSync(file, 'runtime: containerd\n');
+  assert.equal(await newProfileUsesDefaultMirrors({ ...options, runtime: 'docker' }), true);
   fs.writeFileSync(file, 'docker: [\n');
   await assert.rejects(newProfileUsesDefaultMirrors(options));
 });

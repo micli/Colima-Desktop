@@ -14,7 +14,7 @@ npm ci
 npm start
 ```
 
-The sidebar shows whether Colima and Buildx are installed. Use the install button when either is missing; when both are installed, update them manually from the Updates settings page.
+The sidebar shows the Colima version, Buildx for Docker instances, and the server version for the selected running containerd or Incus instance. Use the install button if a listed component is missing, or update components from the Updates settings page.
 Select **About** below the Colima Desktop version in the sidebar for application information.
 The app checks for Lima and the Docker CLI, and for QEMU when required. Missing dependencies are installed through Homebrew.
 The app does not install Homebrew or use sudo.
@@ -26,16 +26,26 @@ See the [Colima installation documentation](https://colima.run/docs/installation
 
 ## Manage instances
 
-1. On the Instances page, start the default instance or create and start a named instance.
-2. Select an instance in the list. Containers, images, volumes, and settings target that instance.
+1. On the Instances page, start the default instance or create and start a named instance. Choose Docker (the default) or containerd. You cannot change its runtime without deleting the instance. You can also select and manage an existing Incus instance.
+2. Select an instance in the list. The title bar shows its name and runtime. Management actions target the selected instance.
 3. Stop an instance when you no longer need it. Stopping does not delete its data.
 4. Before deleting an instance, stop it and back up its data. Deletion permanently removes the VM, configuration, containers, images, and volumes, but not files in host mount directories.
 
+Creating an instance installs Colima if missing and checks Lima and the VM's QEMU requirements. Docker needs the Docker CLI. Containerd uses `colima nerdctl` and does not need the Docker CLI or Buildx.
+
 Success notices clear automatically without moving the page content. Errors remain visible.
 The selection returns to `default` when the application restarts. Switching instances does not change the host Docker context, but Colima may change it when starting an instance.
-Docker management pages require the Docker runtime and an accessible Socket.
+The Containers, Images, and Builds pages support Docker and containerd. Containerd operations use the selected instance's `default` namespace; they do not include Kubernetes's `k8s.io` namespace. Both runtimes support logs, metrics, and Docker Hub image search and pulls. Select a container name to view its properties; editing resource limits on containerd requires a nerdctl version that supports the update flags. The Volumes page still requires Docker.
 The tray shows and controls the default instance. Closing the window leaves the app running in the background; quitting does not stop Colima.
 Linux desktop environments need system tray support.
+
+### Incus
+
+The app manages containers in the selected Colima instance's Incus `default` project. View properties, start, stop, restart, pause, resume, or open an interactive shell. Stop an Incus container before deleting it. Shell access requires the local Incus CLI and `/bin/sh` inside the container.
+
+On the Images page, import a system image such as `alpine/3.22` from the public Linux Containers image server or a public Docker Hub image such as `alpine:3.22` when the server supports OCI. Create a container from one of the imported images. Dockerfile builds, nested virtual machines, private registries, metrics, and logs are not part of the Incus preview.
+
+Creating a new Incus Colima profile is a macOS developer preview. To opt in from a source checkout, run `COLIMA_DESKTOP_ENABLE_INCUS_CREATE=1 npm start`. The preview disables direct host networking and does not switch your default Incus remote. Start an existing profile that was created with direct host networking in a terminal to handle any administrator prompt. The app does not rewrite its network configuration or reuse retained data when creating a profile.
 
 ## Manage containers and images
 
@@ -56,7 +66,7 @@ The original tags stay in place, and the app does not overwrite a local tag that
 Select **Push image** and confirm the destination to upload only that row's tag. Add a tag first if the image is untagged.
 Pushes to Docker Hub use the app's signed-in account when available; other pushes use the local Docker CLI's credentials.
 For a private registry, run `docker login registry.example.com` first if needed.
-Use the account button to sign in to Docker Hub through Docker CLI browser authorization, then browse repositories and tags and pull images from My Hub.
+Use the account button to sign in to Docker Hub, then browse repositories and tags and pull images from My Hub. Docker uses browser authorization through the Docker CLI. Containerd accepts a Docker ID and personal access token without the Docker CLI.
 Credentials stay in application memory, so you must sign in again after quitting.
 Signing out in the app does not revoke access tokens Docker may have created.
 
@@ -68,7 +78,7 @@ Cloning requires the local `busybox:latest` image. Running containers using the 
 An incomplete destination volume may remain after a failure; cloning is not a consistent backup for databases or similar applications.
 
 The Builds page shows the active Colima instance and the builder it uses for new builds and history.
-New builds require a running Colima instance with a reachable Docker service and a ready Buildx builder.
+New builds require a running instance and a ready build service. Docker uses Buildx. Containerd uses the VM's BuildKit and loads the image into the same `default` namespace. Select a Dockerfile in a directory mounted at the same path in the VM. The app stores only its own containerd build history; deleting these records does not remove images. Buildx Dockerfile checks are not available for containerd.
 If either is still starting, the Builds page checks again automatically. An empty history does not prevent a new build.
 The app automatically uses a built-in builder connected to the instance's Docker socket. In **Settings > Builders**, you can choose an existing compatible builder or return to **Automatic**.
 This preference is saved per Colima instance and does not change the Docker CLI context or the Buildx command-line default.
@@ -83,8 +93,8 @@ Select **Build image** to see live output and load the successful result into th
 Scroll the output to review logs and errors. The action buttons stay visible at the bottom of the dialog.
 
 Select Terminal at the bottom right to open a local login shell. It does not require Colima to be running.
-The more-actions menu for a running container provides container shell and log options.
-A container shell requires the local Docker CLI and `/bin/sh` inside the container.
+The more-actions menu for a running container opens an interactive `/bin/sh` if the image provides it. Docker uses the local Docker CLI; containerd uses Colima's built-in nerdctl wrapper.
+The more-actions menu provides logs for both runtimes when the container's logging driver supports reading them. You can follow live output, read retained output from a stopped container, and load earlier logs.
 Logs may also be available for stopped containers, depending on the Docker logging driver and rotation configuration.
 Open container terminal and log sessions do not move when you switch instances.
 
@@ -99,7 +109,7 @@ If another program modifies the file, reload settings before saving.
 ## Troubleshooting
 
 * Dependency installation fails: ensure Homebrew is installed and its network, development-tool, and permission requirements are met, or install the missing dependencies yourself and retry.
-* Containers are missing: check that the correct instance is selected, running, using the Docker runtime, and has an accessible Socket.
+* Containers are missing: check that the correct Docker or containerd instance is selected and running. For containerd, check that the containers are in the `default` namespace.
 * A container cannot access a mount: ensure the host path is mapped into the Colima VM.
 * Saved settings have not taken effect: stop and restart the selected instance.
 * Container logs cannot be read: check the Docker logging driver and rotation configuration, and reconnect if needed.

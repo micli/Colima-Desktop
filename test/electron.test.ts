@@ -14,6 +14,12 @@ import { resolveLocale, translate } from '../src/i18n';
 
 const root = process.env.COLIMA_TEST_ROOT || path.resolve(__dirname, '../../..');
 
+function stubInstanceDependencies(directory: string, ...extra: string[]) {
+  for (const command of ['lima', 'limactl', 'qemu-img', 'qemu-system-aarch64', 'qemu-system-x86_64', ...extra]) {
+    fs.symlinkSync(process.execPath, path.join(directory, command));
+  }
+}
+
 interface DebugTarget {
   type: string;
   url: string;
@@ -621,6 +627,7 @@ test('Electron terminal keeps interactive sessions separate and targets the Coli
   fs.mkdirSync(path.dirname(socketPath), { recursive: true });
   fs.writeFileSync(path.join(directory, 'docker'), [
     '#!/bin/sh',
+    'if [ "$1" = "buildx" ] && [ "$2" = "version" ]; then echo "github.com/docker/buildx v0.39.1"; exit 0; fi',
     'printf "%s\\n" "$@" "${DOCKER_CONTEXT:-}" > "$TEST_DOCKER_LOG"',
     'printf "%s\\n" "fixture container shell"',
     'exec /bin/sh'
@@ -750,7 +757,7 @@ test('Electron fills the operation dialog with a scrolling log and bottom-aligne
     env: {
       ...process.env,
       HOME: directory,
-      PATH: `${path.join(root, 'test', 'fixtures')}${path.delimiter}${process.env.PATH}`,
+      PATH: [directory, path.join(root, 'test', 'fixtures'), process.env.PATH].join(path.delimiter),
       FAKE_COLIMA_ERROR: '',
       FAKE_COLIMA_ACTION_ERROR_FILE: '',
       FAKE_COLIMA_LIST: '{"name":"default","status":"Stopped"}\n',
@@ -1523,6 +1530,7 @@ test('Electron initializes defaults without replacing existing mirror choices', 
   timeout: 60_000
 }, async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-default-mirrors-e2e-'));
+  stubInstanceDependencies(directory, 'docker');
   const colimaHome = path.join(directory, 'colima');
   const listFile = path.join(directory, 'list.jsonl');
   const log = path.join(directory, 'commands.log');
@@ -1580,28 +1588,28 @@ test('Electron initializes defaults without replacing existing mirror choices', 
   assert.deepEqual(await window.evaluate<string[]>("[...document.querySelectorAll('.settings-mirror-option span')].map(item => item.textContent)"), [...defaultRegistryMirrors]);
   await window.evaluate("document.querySelector('#settings-close').click()");
 
-  const created = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'new-profile')");
+  const created = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'new-profile', 'docker')");
   assert.equal(created.error, undefined);
   let commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(commands.find((entry) => entry.args[0] === 'start' && entry.args[1] === '--profile=new-profile')?.args,
-    ['start', '--profile=new-profile', ...defaultRegistryMirrors.map((mirror) => `--registry-mirror=${mirror}`)]);
+    ['start', '--profile=new-profile', '--runtime=docker', ...defaultRegistryMirrors.map((mirror) => `--registry-mirror=${mirror}`)]);
   fs.writeFileSync(noMirrorHelp, '');
-  const unsupported = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'old-colima')");
+  const unsupported = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'old-colima', 'docker')");
   assert.equal(unsupported.error, undefined);
   commands = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(commands.filter((entry) => entry.args[1] === '--profile=old-colima').map((entry) => entry.args), [
-    ['start', '--profile=old-colima'], ['stop', '--profile=old-colima'], ['start', '--profile=old-colima']
+    ['start', '--profile=old-colima', '--runtime=docker'], ['stop', '--profile=old-colima'], ['start', '--profile=old-colima']
   ]);
   assert.deepEqual(parse(fs.readFileSync(path.join(colimaHome, 'old-colima', 'colima.yaml'), 'utf8')).docker['registry-mirrors'], [...defaultRegistryMirrors]);
   fs.unlinkSync(noMirrorHelp);
   const templateDir = path.join(colimaHome, '_templates');
   fs.mkdirSync(templateDir);
   fs.writeFileSync(path.join(templateDir, 'default.yaml'), 'runtime: docker\ndocker:\n  registry-mirrors: ["https://template.example"]\n');
-  const fromTemplate = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'template-profile')");
+  const fromTemplate = await window.evaluate<{ error?: unknown }>("window.desktop.perform('create', 'template-profile', 'docker')");
   assert.equal(fromTemplate.error, undefined);
   commands = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(commands.find((entry) => entry.args[0] === 'start' && entry.args[1] === '--profile=template-profile')?.args,
-    ['start', '--profile=template-profile']);
+    ['start', '--profile=template-profile', '--runtime=docker']);
 
   const externalFile = writeConfig('external', '{}');
   profiles.push({ name: 'external', status: 'Stopped', runtime: 'docker' });
@@ -3853,12 +3861,88 @@ if (args[0] === 'context') {
   await waitFor(() => window.evaluate<boolean>("document.querySelector('#image-rows')?.textContent.includes('demo/web')"), 'loaded local image');
 });
 
+test('Electron manages an existing local Incus instance without enabling new Incus creation', {
+  skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
+  timeout: 60_000
+}, async (t) => {
+  const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-incus-e2e-'));
+  const colimaHome = path.join(directory, 'colima');
+  const profileDir = path.join(colimaHome, 'default');
+  fs.mkdirSync(profileDir, { recursive: true });
+  const socket = path.join(profileDir, 'incus.sock');
+  let status = 'Running';
+  const requests: string[] = [];
+  const operation = '/1.0/operations/12345678-1234-1234-1234-123456789abc';
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    requests.push(`${req.method} ${url.pathname} ${url.searchParams.get('project')}`);
+    if (req.method === 'PUT' && url.pathname === '/1.0/instances/alpine/state') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      status = JSON.parse(body).action === 'stop' ? 'Stopped' : 'Running';
+      res.end(JSON.stringify({ type: 'async', operation }));
+      return;
+    }
+    const container = { name: 'alpine', type: 'container', project: 'default', status,
+      config: { 'image.description': 'Alpine Linux' }, devices: {} };
+    const metadata = url.pathname === '/1.0' ? { environment: { server: 'incus', project: 'default', server_version: '7.1' } }
+      : url.pathname === '/1.0/instances' ? [container] : url.pathname === '/1.0/instances/alpine' ? container
+      : url.pathname === `${operation}/wait` ? { status_code: 200 } : url.pathname === '/1.0/images'
+        ? [{ fingerprint: 'a'.repeat(64), aliases: [{ name: 'alpine-system' }], architecture: 'aarch64',
+          size: 4200, type: 'container', properties: { description: 'Alpine' } }] : null;
+    res.end(JSON.stringify({ type: 'sync', metadata }));
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
+  const child = spawn(require('electron') as string, [
+    path.join(root, 'test', 'fixtures', 'terminal-entry.cjs'),
+    `--user-data-dir=${path.join(directory, 'app')}`, '--remote-debugging-port=0'
+  ], {
+    cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, HOME: directory, COLIMA_HOME: colimaHome, COLIMA_DESKTOP_ENABLE_INCUS_CREATE: '0',
+      PATH: [path.join(root, 'test', 'fixtures'), process.env.PATH].join(path.delimiter), FAKE_COLIMA_ERROR: '',
+      FAKE_COLIMA_LIST: '{"name":"default","status":"Running","runtime":"incus","arch":"aarch64"}\n' }
+  });
+  let output = '';
+  child.stdout.on('data', (data: Buffer) => { output += data.toString(); });
+  child.stderr.on('data', (data: Buffer) => { output += data.toString(); });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await waitForExit(child);
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const window = await connectToWindow(child, () => output);
+  t.after(() => window.socket.close());
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.sidebar-components')?.textContent.includes('Incus7.1')"), 'Incus server version');
+  await changeLanguage(window, 'en-US');
+  await window.evaluate("document.querySelector('#nav-containers').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#container-rows')?.textContent.includes('Alpine Linux')"), 'Incus container list');
+  await window.evaluate("document.querySelector('.container-name-link').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#properties-tab-network')"), 'Incus details');
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#properties-save')"), false);
+  await window.evaluate("document.querySelector('.container-properties-dialog .dialog-actions button').click()");
+  await waitFor(() => window.evaluate<boolean>("document.activeElement?.classList.contains('container-name-link')"), 'Incus details focus restored');
+  await openContainerMenu(window, 'alpine');
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('[data-action=shell]:not(:disabled)') && !document.querySelector('[data-action=logs]')"), true);
+  await window.evaluate("document.querySelector('[data-action=stop]').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#container-rows')?.textContent.includes('Stopped')"), 'Incus stop completed');
+  assert.ok(requests.includes(`GET ${operation}/wait default`));
+  await window.evaluate("document.querySelector('#nav-images').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#incus-images')?.textContent.includes('alpine-system')"), 'Incus image catalog');
+  await window.evaluate("document.querySelector('#nav-builds').click()");
+  assert.equal(await window.evaluate<boolean>("document.querySelector('main').textContent.includes('Incus does not build Dockerfiles')"), true);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#builds')"), false);
+});
+
 test('Electron isolates local instance data and safely creates and deletes profiles', {
   skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
   timeout: 90_000
 }, async (t) => {
   const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-profiles-'));
+  stubInstanceDependencies(directory);
   const colimaHome = path.join(directory, 'colima');
+  const dockerfile = path.join(directory, 'Dockerfile');
+  fs.writeFileSync(dockerfile, 'FROM scratch\n');
   const listFile = path.join(directory, 'list.jsonl');
   const commandLog = path.join(directory, 'colima.log');
   const dockerLog = path.join(directory, 'docker.log');
@@ -3874,7 +3958,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
   });
 
   const profiles = [
-    { name: 'default', status: 'Running', runtime: 'docker', cpus: 2 },
+    { name: 'default', status: 'Running', runtime: 'docker+k3s', cpus: 2 },
     { name: 'dev', status: 'Running', runtime: 'docker', cpus: 3 },
     { name: 'containerd', status: 'Running', runtime: 'containerd', cpus: 2 },
     { name: 'Dev_1', status: 'Stopped', runtime: 'docker', cpus: 2 }
@@ -3885,7 +3969,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
     const profileDir = path.join(colimaHome, name);
     fs.mkdirSync(profileDir, { recursive: true });
     fs.writeFileSync(path.join(profileDir, 'colima.yaml'),
-      `cpu: ${cpu}\nmemory: 2\ndisk: 100\nruntime: docker\nkubernetes:\n  enabled: false\n`);
+      `cpu: ${cpu}\nmemory: 2\ndisk: 100\nruntime: ${name === 'sandbox' ? 'containerd' : 'docker'}\nkubernetes:\n  enabled: ${name === 'default'}\n`);
     const id = digit.repeat(64);
     const server = http.createServer((request, response) => {
       const url = new URL(request.url || '/', 'http://localhost');
@@ -3922,6 +4006,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
   fs.writeFileSync(path.join(directory, 'docker'), [
     '#!/bin/sh',
     'if [ "$1" = "buildx" ]; then echo "github.com/docker/buildx v0.39.1"; exit 0; fi',
+    'if [ "$1" = "--version" ]; then echo "Docker version 29.0.0"; exit 0; fi',
     'printf "%s\\n" "$@" > "$TEST_DOCKER_LOG"',
     'exec /bin/sh'
   ].join('\n'), { mode: 0o755 });
@@ -3932,7 +4017,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
     cwd: root,
     env: { ...process.env, HOME: directory, COLIMA_HOME: colimaHome, FAKE_COLIMA_ERROR: '',
       FAKE_COLIMA_LIST_FILE: listFile, FAKE_COLIMA_LOG: commandLog, FAKE_COLIMA_PROGRESS: 'Working',
-      FAKE_COLIMA_DELAY: '700', TEST_DOCKER_LOG: dockerLog,
+      FAKE_COLIMA_DELAY: '700', TEST_DOCKER_LOG: dockerLog, FAKE_CONTAINERD_TEST: '1', TEST_DOCKERFILE: dockerfile,
       PATH: [directory, path.join(root, 'test', 'fixtures'), process.env.PATH].join(path.delimiter) },
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -3941,7 +4026,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
   child.stderr?.on('data', (data: Buffer) => { output += data.toString(); });
   const window = await connectToWindow(child, () => output);
   t.after(() => window.socket.close());
-  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#create-instance:not(:disabled)')"), 'instances loaded');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#total-count')?.textContent === '4'"), 'instances loaded');
   for (const locale of ['zh-CN', 'zh-TW', 'en-US', 'fr-FR', 'es-ES']) {
     await changeLanguage(window, locale);
     for (const width of [1024, 1440]) {
@@ -3967,6 +4052,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
   await changeLanguage(window, 'en-US');
   assert.equal(await window.evaluate<boolean>("!!document.querySelector('.topbar select')"), false);
   assert.equal(await window.evaluate<string>("document.querySelector('.topbar-profile-name').textContent"), 'default');
+  assert.equal(await window.evaluate<string>("document.querySelector('.topbar-profile').title"), 'default (docker)');
   await window.evaluate("document.querySelector('#nav-containers').click()");
   await waitFor(async () => (await window.evaluate<string>("document.querySelector('#container-rows').textContent")).includes('default-container'), 'default containers');
 
@@ -4002,9 +4088,13 @@ test('Electron isolates local instance data and safely creates and deletes profi
   const invalid = await window.evaluate<{ error: { key: string } }>("window.desktop.perform('delete', 'dev')");
   assert.equal(invalid.error.key, 'errorProfileMustStop');
   await waitFor(() => window.evaluate<boolean>("!document.querySelector('.operation-dialog')"), 'failed deletion refresh');
-  const duplicate = await window.evaluate<{ error: { key: string } }>("window.desktop.perform('create', 'dev')");
+  const duplicate = await window.evaluate<{ error: { key: string } }>("window.desktop.perform('create', 'dev', 'containerd')");
   assert.equal(duplicate.error.key, 'errorProfileExists');
   await waitFor(() => window.evaluate<boolean>("!document.querySelector('.operation-dialog')"), 'duplicate creation refresh');
+  const runtimeChange = await window.evaluate<{ error: { key: string } }>("window.desktop.perform('start', 'containerd', 'docker')");
+  assert.equal(runtimeChange.error.key, 'errorInvalidRuntime');
+  const incusCreate = await window.evaluate<{ error: { key: string } }>("window.desktop.perform('create', 'cannot-create', 'incus')");
+  assert.equal(incusCreate.error.key, 'incusCreationUnavailable');
   await chooseContainerMenuAction(window, 'dev-container', 'shell');
   await waitFor(() => fs.existsSync(dockerLog) && fs.readFileSync(dockerLog, 'utf8').includes(path.join(colimaHome, 'dev', 'docker.sock')), 'dev terminal socket');
   await waitFor(() => window.evaluate<boolean>("document.querySelector('.terminal-session-name')?.textContent.includes('dev-container (dev)')"), 'terminal instance label');
@@ -4014,10 +4104,105 @@ test('Electron isolates local instance data and safely creates and deletes profi
   assert.equal(stale.error.key, 'errorTerminal');
   assert.equal((await window.evaluate<{ error?: unknown }>("window.desktop.writeTerminal(1, 'exit\\n')")).error, undefined);
   await select('containerd');
-  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#container-rows').textContent")).includes('Container list unavailable'), 'non-Docker runtime state');
+  assert.equal(await window.evaluate<string>("document.querySelector('.topbar-profile-runtime').textContent.trim()"), '(containerd)');
+  const sidebarHas = (label: string, text: string) => window.evaluate<boolean>(`[...document.querySelectorAll('.sidebar-components > div')].some(row =>
+    row.querySelector('dt')?.textContent === ${JSON.stringify(label)} && row.querySelector('dd')?.textContent.trim() === ${JSON.stringify(text)})`);
+  await waitFor(() => sidebarHas('containerd', 'v2.3.1'), 'selected containerd server version');
+  assert.equal(await window.evaluate<boolean>("[...document.querySelectorAll('.sidebar-components dt')].some(dt => dt.textContent === 'Buildx')"), false);
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#container-rows').textContent")).includes('worker-container'), 'containerd containers');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#container-rows').textContent.includes('1.25%')"), 'containerd CPU statistics');
+  await window.evaluate("document.querySelector('button[aria-label=\"Container properties: worker-container\"]').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#properties-tab-advanced')"), 'containerd properties');
+  await window.evaluate("document.querySelector('#properties-tab-advanced').click()");
+  assert.match(await window.evaluate<string>("document.querySelector('#properties-panel-advanced').textContent"), /"sleep"/);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#properties-save, #properties-tab-resources')"), true);
+  await window.evaluate("document.querySelector('.container-properties-dialog .dialog-actions button').click()");
+  await waitFor(() => window.evaluate<boolean>(
+    "document.activeElement?.getAttribute('aria-label') === 'Container properties: worker-container'"),
+  'containerd properties focus restored');
+  await chooseContainerMenuAction(window, 'worker-container', 'logs');
+  const logOutput = (text: string) => window.evaluate<boolean>(
+    `document.querySelector('.container-logs-output')?.textContent.includes(${JSON.stringify(text)})`);
+  await waitFor(() => logOutput('live-containerd-output'), 'containerd live logs');
+  await window.evaluate("[...document.querySelectorAll('.container-logs-dialog button')].find(button => button.textContent === 'Load earlier logs').click()");
+  await waitFor(() => logOutput('earlier-containerd-output'), 'containerd earlier logs');
+  await window.evaluate("[...document.querySelectorAll('.container-logs-dialog button')].find(button => button.textContent === 'Close').click()");
+  await waitFor(() => window.evaluate<boolean>("document.activeElement?.getAttribute('aria-label') === 'More actions for worker-container'"),
+    'containerd log focus restored');
+  await chooseContainerMenuAction(window, 'worker-container', 'shell');
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#terminal-session-2 .xterm-helper-textarea')"), 'containerd shell session');
+  const rejectedShell = await window.evaluate<{ error: { key: string } }>(
+    "window.desktop.startTerminal(100, {kind:'container', containerId:'--help', profile:'containerd'}, {cols:80, rows:24})");
+  assert.equal(rejectedShell.error.key, 'errorTerminal');
+  assert.equal((await window.evaluate<{ error?: unknown }>("window.desktop.writeTerminal(2, 'printf \"runtime-shell-ok\\\\n\"\\n')")).error, undefined);
+  const shellOutput = (expected: string) => window.evaluate<boolean>(
+    `[...document.querySelectorAll('#terminal-session-2 .xterm-rows > div')].some(row => row.textContent.trim() === ${JSON.stringify(expected)})`);
+  await waitFor(() => shellOutput('runtime-shell-ok'), 'interactive containerd shell output');
+  await window.evaluate("document.querySelector('#nav-images').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#images')?.textContent.includes('docker.io/library/alpine')"), 'containerd images');
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#my-hub-tab')"), true);
+  await window.evaluate(`(() => {
+    document.querySelector('#pull-image').click();
+  })()`);
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#pull-hub-search')"), 'containerd Hub search');
+  await window.evaluate(`(() => {
+    const field = document.querySelector('#pull-hub-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'nginx');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await window.evaluate("document.querySelector('#pull-hub-search-button').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('.pull-image-dialog input[value=\"nginx\"][type=radio]')"), 'containerd Hub result');
+  await window.evaluate("document.querySelector('.pull-image-dialog input[value=\"nginx\"][type=radio]').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#pull-image-submit:not(:disabled)')"), 'containerd Hub tags');
+  await window.evaluate("document.querySelector('#pull-image-submit').click()");
+  await waitFor(() => window.evaluate<boolean>(
+    "document.querySelector('.operation-bar')?.value === 1572864 && document.querySelector('.operation-bar')?.max === 4194304"),
+  'containerd measured progress after an unmeasured status line');
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('.operation-dialog') && !document.querySelector('.pull-image-dialog')"), 'containerd public pull completion');
+  const privatePull = await window.evaluate<{ error?: unknown }>(`(async () => {
+    const login = await window.desktop.loginHubWithToken('alice', 'fixture-token');
+    if (login.error) return login;
+    return window.desktop.pullMyHubImage('alice/private-app', 'latest');
+  })()`);
+  assert.equal(privatePull.error, undefined);
+  assert.doesNotMatch(fs.readFileSync(commandLog, 'utf8'), /fixture-token|YWxpY2U6Zml4dHVyZS10b2tlbg==/);
+  await window.evaluate("document.querySelector('#nav-builds').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('.build-heading-actions .button-primary:not(:disabled)')"), 'containerd build readiness');
+  const result = await window.evaluate<{ error?: unknown }>(`(async () => {
+    await window.desktop.chooseDockerfile();
+    return window.desktop.runDockerfile('build', { builder: 'containerd', architecture: 'arm64', image: 'ct-test', tag: 'latest', buildArgs: [] });
+  })()`);
+  assert.equal(result.error, undefined);
+  const history = await window.evaluate<{ value: { builds: { imageReferences: string[] }[] } }>("window.desktop.listBuildHistory()");
+  assert.deepEqual(history.value.builds.map((record) => record.imageReferences), [['docker.io/library/ct-test:latest']]);
+  const commandArgs: Array<{ args: string[] }> = fs.readFileSync(commandLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(commandArgs.some(({ args }) => JSON.stringify(args) === JSON.stringify([
+    'nerdctl', '--profile=containerd', '--', '--address=/run/containerd/containerd.sock', '--namespace=default',
+    'exec', '-it', '--', 'd'.repeat(64), '/bin/sh'
+  ])));
+  assert.ok(commandArgs.some(({ args }) => args.slice(0, 5).join(' ') === 'ssh --profile=containerd -- sudo systemd-run' &&
+    args.slice(args.indexOf('nerdctl'), args.indexOf('nerdctl') + 4).join(' ') ===
+    'nerdctl --address=/run/containerd/containerd.sock --namespace=default build'));
+  await window.evaluate("document.querySelector('#nav-containers').click()");
   assert.equal(await window.evaluate<boolean>("document.querySelector('#error').hidden"), true);
   await select('Dev_1');
   await waitFor(async () => (await window.evaluate<string>("document.querySelector('#container-rows').textContent")).includes('Start the selected instance'), 'externally named instance');
+  const continuedOutput = await window.evaluate<string>(`new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => { unsubscribe(); reject(new Error('No output from original session: ' + output)); }, 5000);
+    const finish = (error) => { clearTimeout(timer); unsubscribe(); if (error) reject(error); else resolve(output); };
+    const unsubscribe = window.desktop.onTerminalEvent(event => {
+      if (event.id !== 2) return;
+      if (event.type === 'exit') { finish(new Error('Original shell exited: ' + event.exitCode)); return; }
+      output += event.data;
+      if (output.includes('runtime-shell-still-live')) finish();
+    });
+    window.desktop.writeTerminal(2, 'printf \"runtime-shell-%s\\\\n\" still-live\\n').then(result => {
+      if (result.error) finish(new Error(result.error.key));
+    }, finish);
+  })`);
+  assert.match(continuedOutput, /runtime-shell-still-live/);
+  assert.equal((await window.evaluate<{ error?: unknown }>("window.desktop.writeTerminal(2, 'exit\\n')")).error, undefined);
   const defaultProfile = profiles.find((profile) => profile.name === 'default');
   assert.ok(defaultProfile);
   profiles.splice(profiles.indexOf(defaultProfile), 1);
@@ -4032,6 +4217,10 @@ test('Electron isolates local instance data and safely creates and deletes profi
   await window.evaluate("document.querySelector('#refresh').click()");
   await waitFor(() => window.evaluate<boolean>("!!document.querySelector('[aria-label=\"Current default\"]')"), 'default instance restored');
   await window.evaluate("document.querySelector('#nav-instances').click(); document.querySelector('#create-instance').click()");
+  assert.deepEqual(await window.evaluate<string[]>("[...document.querySelector('#profile-runtime').options].map(option => option.value)"),
+    ['docker', 'containerd', 'incus']);
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#profile-runtime option[value=incus]').disabled"), true);
+  assert.equal(await window.evaluate<string>("document.querySelector('#profile-runtime').value"), 'docker');
   await window.evaluate(`(() => {
     const input = document.querySelector('#instance-dialog-title').parentElement.querySelector('input');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'dev');
@@ -4042,12 +4231,17 @@ test('Electron isolates local instance data and safely creates and deletes profi
     const input = document.querySelector('#instance-dialog-title').parentElement.querySelector('input');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'sandbox');
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    const runtime = document.querySelector('#profile-runtime');
+    runtime.value = 'containerd';
+    runtime.dispatchEvent(new Event('change', { bubbles: true }));
     document.querySelector('#instance-dialog-title').parentElement.querySelector('[type=submit]').click();
   })()`);
-  await waitFor(() => fs.existsSync(commandLog) && fs.readFileSync(commandLog, 'utf8').includes('"start","--profile=sandbox"'), 'create command');
-  profiles.push({ name: 'sandbox', status: 'Running', runtime: 'docker', cpus: 2 });
+  await waitFor(() => fs.existsSync(commandLog) && fs.readFileSync(commandLog, 'utf8').includes('"start","--profile=sandbox","--runtime=containerd"]'), 'create command');
+  profiles.push({ name: 'sandbox', status: 'Running', runtime: 'containerd', cpus: 2 });
   writeList();
   await waitFor(() => window.evaluate<boolean>("document.querySelector('.topbar-profile-name').textContent === 'sandbox' && !document.querySelector('.operation-dialog')"), 'created instance selection');
+  assert.equal(await window.evaluate<string>("document.querySelector('.topbar-profile').title"), 'sandbox (containerd)');
+  await waitFor(() => sidebarHas('containerd', 'v2.4.0'), 'new instance has its own server version');
   await window.evaluate("document.querySelector('.topbar-controls button:last-child').click()");
   await waitFor(() => fs.readFileSync(commandLog, 'utf8').includes('"stop","--profile=sandbox"'), 'stop command');
   const sandbox = profiles.find((profile) => profile.name === 'sandbox');
@@ -4055,6 +4249,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
   sandbox.status = 'Stopped';
   writeList();
   await waitFor(() => window.evaluate<boolean>("!document.querySelector('.operation-dialog')"), 'stop refresh');
+  await waitFor(() => sidebarHas('containerd', 'Stopped'), 'stopped instance does not show a stale version');
   await window.evaluate("document.querySelector('[aria-label=\"Delete instance sandbox\"]').click()");
   assert.match(await window.evaluate<string>("document.querySelector('[role=alertdialog]').textContent"), /containers, images, and volumes/);
   await window.evaluate("document.querySelector('[role=alertdialog] .button:not(.button-danger)').click()");

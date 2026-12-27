@@ -15,13 +15,18 @@ import { createHubService } from './services/hubService';
 import { createHubLoginService } from './services/hubLoginService';
 import hubCredentialHelperPath from './services/hubCredentialHelper.cjs?asset';
 import { BuildTargetError, createBuildService, dockerfileSource } from './services/buildService';
-import { configDirectory, createSettingsService, newProfileUsesDefaultMirrors } from './services/settingsService';
+import { containerdShellArgs, createContainerdService } from './services/containerdService';
+import { containerdLogSource } from './services/containerdLogs';
+import { createContainerdBuildService } from './services/containerdBuildService';
+import { createIncusService, incusShellCommand } from './services/incusService';
+import { checkIncusStart, configDirectory, createSettingsService, inheritsIncusRuntime, newProfileUsesDefaultMirrors } from './services/settingsService';
 import { createDesktopPreferences } from './services/desktopPreferences';
 import { createQuitHandler } from './services/quitHandler';
 import { createTerminalService } from './services/terminalService';
 import { createContainerLogService } from './services/containerLogService';
 import { errorDetail } from '../errors';
-import { usableProfileName } from '../colimaProfiles';
+import { baseColimaRuntime, managementRuntime, usableProfileName } from '../colimaProfiles';
+import type { CreatableColimaRuntime } from '../colimaProfiles';
 import { defaultRegistryMirrors } from '../registryMirrors';
 import { ContainerCreationError } from '../containerCreation';
 import { resolveLocale, translate } from '../i18n';
@@ -29,14 +34,19 @@ import { menuTemplate } from '../menu';
 import { trayMenuTemplate } from '../tray';
 import type { TrayState } from '../tray';
 import { acquireSingleInstanceLock, showOrCreateWindow } from '../single-instance';
-import type { BuildOutcome, ColimaAction, ColimaGuide, ColimaOperation, ColimaResult } from '../types';
+import type { BuildOutcome, ColimaAction, ColimaGuide, ColimaOperation, ColimaResult, ImageTransferProgress } from '../types';
 
 const colimaDirectory = path.join(app.getPath('userData'), 'bin');
-const colima = createColima({ managedExecutable: path.join(colimaDirectory, 'colima') });
+const incusClientDirectory = path.join(app.getPath('userData'), 'incus-cli');
+const incusCreationEnabled = process.platform === 'darwin' && process.env.COLIMA_DESKTOP_ENABLE_INCUS_CREATE === '1';
+const colima = createColima({ managedExecutable: path.join(colimaDirectory, 'colima'), incusConfigDirectory: incusClientDirectory });
 const desktopPreferences = createDesktopPreferences(app.getPath('userData'));
 const installer = createColimaInstaller({ directory: colimaDirectory, request: (url, init) => net.fetch(url, init) });
 let activeProfile = 'default';
+let activeRuntime: CreatableColimaRuntime | null = null;
+let defaultRuntime: CreatableColimaRuntime | null = null;
 let activeSocket = defaultDockerSocket;
+let activeIncusSocket = '';
 let docker = createDockerService(activeSocket);
 const hub = createHubService({ request: (url, init) => net.fetch(url, init) });
 const hubLogin = createHubLoginService({
@@ -47,7 +57,8 @@ const hubLogin = createHubLoginService({
 });
 let volumes = createVolumeService(activeSocket);
 const builds = createBuildService();
-const buildFiles = new Map<number, string>();
+const containerdBuilds = createContainerdBuildService(path.join(app.getPath('userData'), 'containerd-builds'), colima);
+const buildFiles = new Map<number, { profile: string; file: string }>();
 const buildControllers = new Map<number, AbortController>();
 let settings = createSettingsService({ profile: activeProfile });
 const terminals = createTerminalService(() => activeSocket);
@@ -74,6 +85,26 @@ let trayTimer: NodeJS.Timeout | undefined;
 let mirrorsReady: Promise<void> = Promise.resolve();
 let mirrorQueue: Promise<void> = Promise.resolve();
 const reportedMirrorErrors = new Map<string, string>();
+
+function requireDocker(): typeof docker {
+  if (activeRuntime !== 'docker') throw new ColimaError('errorRuntimeUnsupported');
+  return docker;
+}
+
+function containerd() {
+  const profile = activeProfile;
+  return createContainerdService((args, timeout, progress) => colima.nerdctl(profile, args, timeout, progress),
+    (args, credentials, progress) => colima.nerdctlAuthenticated(profile, args, credentials, progress));
+}
+
+function resources() {
+  return activeRuntime === 'containerd' ? containerd() : requireDocker();
+}
+
+function incus() {
+  if (activeRuntime !== 'incus' || !activeIncusSocket) throw new ColimaError('errorRuntimeUnsupported');
+  return createIncusService(activeIncusSocket);
+}
 
 function initializeProfileMirrors(profile: string): Promise<'missing' | 'unchanged' | 'configured'> {
   const pending = mirrorQueue.then(() => createSettingsService({ profile }).initializeDefaultMirrors());
@@ -176,9 +207,10 @@ async function refreshTray(): Promise<void> {
   if (request === trayRequest) updateTray();
 }
 
-async function performColima(action: unknown, profile: unknown): Promise<void> {
+async function performColima(action: unknown, profile: unknown, runtime?: unknown): Promise<void> {
   if (actionInProgress) throw new ColimaError('errorBusy');
-  const validated = validateColimaOperation(action, profile);
+  const validated = validateColimaOperation(action, profile, runtime);
+  if (validated.runtime === 'incus' && !incusCreationEnabled) throw new ColimaError('incusCreationUnavailable');
   actionInProgress = true;
   colimaOperation = { ...validated, detail: '' };
   broadcastColimaOperation();
@@ -186,21 +218,53 @@ async function performColima(action: unknown, profile: unknown): Promise<void> {
   updateTray();
   try {
     await mirrorsReady;
-    if (validated.action === 'create' || validated.action === 'delete') {
-      const instance = (await colima.snapshot()).instances.find((item) => item.name === validated.profile);
-      if (validated.action === 'create' && instance) throw new ColimaError('errorProfileExists');
-      if (validated.action === 'delete' && !instance) throw new ColimaError('errorProfileMissing');
-      if (validated.action === 'delete' && instance?.status !== 'Stopped' && instance?.status !== 'Broken') {
+    const progress = (detail: string) => {
+      colimaOperation = { ...validated, detail };
+      broadcastColimaOperation();
+    };
+    if (validated.action === 'create') {
+      const component = await colima.component();
+      if (component.status === 'error') throw new ColimaError(component.error.key, component.error.parameters);
+      try {
+        await installer.prepareInstance(validated.profile, validated.runtime, component.status === 'missing', (install) => {
+          colimaOperation = { ...validated, detail: install.detail ?? '', install };
+          broadcastColimaOperation();
+        });
+      } catch (error) {
+        throw new ColimaError('errorPrepareRuntime', { runtime: validated.runtime, detail: errorDetail(error) });
+      }
+      progress('');
+    }
+    const instance = (await colima.snapshot()).instances.find((item) => item.name === validated.profile);
+    const useIncus = validated.runtime === 'incus' || baseColimaRuntime(instance?.runtime) === 'incus';
+    if (validated.action === 'create' && instance) throw new ColimaError('errorProfileExists');
+    if (validated.action === 'start' && !instance) {
+      if (!usableProfileName(validated.profile)) throw new ColimaError('errorInvalidProfile');
+      if (await inheritsIncusRuntime(validated.profile)) {
+        throw new ColimaError('errorIncus', { detail: 'This profile defaults to Incus. Create it explicitly or start it in a terminal.' });
+      }
+    }
+    if (useIncus && (validated.action === 'create' || validated.action === 'start')) {
+      if (!usableProfileName(validated.profile)) throw new ColimaError('errorInvalidProfile');
+      try {
+        await checkIncusStart(validated.profile, validated.action === 'create');
+      } catch (error) {
+        throw new ColimaError('errorIncus', { detail: errorDetail(error) });
+      }
+    }
+    if (validated.action === 'delete') {
+      if (!instance) throw new ColimaError('errorProfileMissing');
+      if (instance.status !== 'Stopped' && instance.status !== 'Broken') {
         throw new ColimaError('errorProfileMustStop');
       }
     }
     let mirrors: readonly string[] = [];
     let configureAfterStart = false;
-    if (validated.action === 'start' || validated.action === 'create') {
+    if (!useIncus && (validated.action === 'start' || validated.runtime === 'docker')) {
       if (!usableProfileName(validated.profile)) throw new ColimaError('errorInvalidProfile');
       try {
         const status = await initializeProfileMirrors(validated.profile);
-        if (status === 'missing' && await newProfileUsesDefaultMirrors()) {
+        if (status === 'missing' && await newProfileUsesDefaultMirrors({ runtime: validated.runtime })) {
           if (await colima.supportsRegistryMirrors()) mirrors = defaultRegistryMirrors;
           else configureAfterStart = true;
         }
@@ -209,18 +273,23 @@ async function performColima(action: unknown, profile: unknown): Promise<void> {
         throw new ColimaError('errorDefaultMirrors', { detail: errorDetail(error) });
       }
     }
-    const progress = (detail: string) => {
-      colimaOperation = { ...validated, detail };
-      broadcastColimaOperation();
-    };
-    await colima.perform(validated.action, validated.profile, progress, mirrors);
+    await colima.perform(validated.action, validated.profile, { progress, mirrors, runtime: validated.runtime, incus: useIncus });
+    if (useIncus && (validated.action === 'create' || validated.action === 'start')) {
+      try {
+        const directory = await configDirectory(os.homedir(), process.env, process.platform);
+        await createIncusService(path.join(directory, validated.profile, 'incus.sock')).server();
+      } catch (error) {
+        throw new ColimaError('errorIncus', { detail: errorDetail(error) });
+      }
+    }
+    if (validated.action === 'delete') await containerdBuilds.clear(validated.profile);
     if (configureAfterStart) {
       try {
         const status = await initializeProfileMirrors(validated.profile);
         if (status === 'missing') throw new Error('Colima did not save the instance configuration');
         if (status === 'configured') {
-          await colima.perform('stop', validated.profile, progress);
-          await colima.perform('start', validated.profile, progress);
+          await colima.perform('stop', validated.profile, { progress });
+          await colima.perform('start', validated.profile, { progress });
         }
       } catch (error) {
         const detail = error instanceof ColimaError ? translate(locale, error.key, error.parameters) : errorDetail(error);
@@ -322,14 +391,14 @@ async function respond<T>(operation: () => Promise<T>): Promise<ColimaResult<T>>
   }
 }
 
-function terminalRequest(event: IpcMainInvokeEvent, operation: (owner: number) => void): Promise<ColimaResult<void>> {
+function terminalRequest(event: IpcMainInvokeEvent, operation: (owner: number) => void | Promise<void>): Promise<ColimaResult<void>> {
   return respond(async () => {
     try {
       const frame = event.senderFrame;
       if (!frame || frame !== event.sender.mainFrame || frame.url !== rendererUrl) {
         throw new Error('Invalid terminal IPC sender');
       }
-      operation(event.sender.id);
+      await operation(event.sender.id);
     } catch (error) {
       throw new ColimaError('errorTerminal', { detail: errorDetail(error) });
     }
@@ -384,12 +453,28 @@ if (lockError !== null) {
   app.quit();
 } else {
   ipcMain.handle('terminal:start', (event, id: unknown, target: unknown, size: unknown) =>
-    terminalRequest(event, (owner) => {
-      if (target && typeof target === 'object' && 'kind' in target && target.kind === 'container' &&
-          'profile' in target && target.profile !== activeProfile) throw new Error('The selected instance changed');
+    terminalRequest(event, async (owner) => {
+      let command: Awaited<ReturnType<typeof colima.nerdctlCommand>> | undefined;
+      if (target && typeof target === 'object' && 'kind' in target && target.kind === 'container') {
+        const profile = activeProfile;
+        if (!('profile' in target) || target.profile !== profile || !('containerId' in target)) throw new Error('Invalid container terminal target or selected instance changed');
+        if (activeRuntime === 'containerd' || activeRuntime === 'incus') {
+          const frame = event.senderFrame;
+          const runtime = activeRuntime;
+          if (runtime === 'incus') {
+            const socket = activeIncusSocket;
+            await incus().checkShell(target.containerId);
+            command = await incusShellCommand(socket, path.join(incusClientDirectory, 'shell', profile), target.containerId);
+          } else command = await colima.nerdctlCommand(profile, containerdShellArgs(target.containerId));
+          if (event.sender.isDestroyed() || !frame || frame !== event.senderFrame || frame !== event.sender.mainFrame || frame.url !== rendererUrl) {
+            throw new Error('The terminal window changed');
+          }
+          if (activeProfile !== profile || activeRuntime !== runtime) throw new Error('The selected instance changed');
+        } else requireDocker();
+      }
       terminals.start(owner, id, target, size, (message) => {
         if (!event.sender.isDestroyed()) event.sender.send('terminal:event', message);
-      });
+      }, command);
     })
   );
   ipcMain.handle('terminal:write', (event, id: unknown, data: unknown) =>
@@ -405,9 +490,13 @@ if (lockError !== null) {
     terminalRequest(event, (owner) => terminals.close(owner, id))
   );
   ipcMain.handle('logs:start', (event, id: unknown, target: unknown) =>
-    logRequest(event, (owner) => containerLogs.start(owner, id, target, (message) => {
-      if (!event.sender.isDestroyed()) event.sender.send('logs:event', message);
-    }))
+    logRequest(event, (owner) => {
+      const source = activeRuntime === 'containerd' ? containerdLogSource(colima, activeProfile, target) : undefined;
+      if (!source) requireDocker();
+      return containerLogs.start(owner, id, target, (message) => {
+        if (!event.sender.isDestroyed()) event.sender.send('logs:event', message);
+      }, source);
+    })
   );
   ipcMain.handle('logs:resume', (event, id: unknown) =>
     logRequest(event, (owner) => containerLogs.resume(owner, id))
@@ -420,13 +509,54 @@ if (lockError !== null) {
   );
   ipcMain.handle('colima:snapshot', () => respond(async () => {
     await mirrorsReady;
+    const profile = activeProfile;
     const snapshot = await colima.snapshot();
+    const defaultInstance = snapshot.instances.find((item) => item.name === 'default');
+    defaultRuntime = defaultInstance ? managementRuntime(defaultInstance.runtime) : null;
+    if (profile === activeProfile) {
+      const instance = snapshot.instances.find((item) => item.name === profile);
+      activeRuntime = instance ? managementRuntime(instance.runtime) : null;
+    }
     await initializeListedMirrors(snapshot.instances.map((instance) => instance.name));
     return snapshot;
   }));
-  ipcMain.handle('colima:components', () => respond(() => colima.components()));
+  ipcMain.handle('colima:components', () => respond(async () => ({ ...await colima.components(), incusCreationEnabled })));
+  function incusRequest<T>(run: (service: ReturnType<typeof createIncusService>) => Promise<T>, mutating = false): Promise<ColimaResult<T>> {
+    return respond(async () => {
+      if (mutating && actionInProgress) throw new ColimaError('errorBusy');
+      if (mutating) actionInProgress = true;
+      try {
+        return await run(incus());
+      } catch (error) {
+        if (error instanceof ColimaError) throw error;
+        throw new ColimaError('errorIncus', { detail: errorDetail(error) });
+      } finally {
+        if (mutating) actionInProgress = false;
+      }
+    });
+  }
+  ipcMain.handle('incus:version', (_event, profile: unknown) => incusRequest(async (service) => {
+    if (profile !== activeProfile) throw new ColimaError('errorRuntimeUnsupported');
+    return (await service.server()).version;
+  }));
+  ipcMain.handle('incus:images', () => incusRequest((service) => service.listImages()));
+  ipcMain.handle('incus:import-image', (_event, kind: unknown, reference: unknown) =>
+    incusRequest((service) => service.importImage(kind, reference), true));
+  ipcMain.handle('incus:create-container', (_event, id: unknown, name: unknown, start: unknown) =>
+    incusRequest((service) => service.createContainer(id, name, start), true));
+  ipcMain.handle('incus:remove-image', (_event, id: unknown) => incusRequest((service) => service.removeImage(id), true));
+  ipcMain.handle('colima:containerd-version', (_event, profile: unknown) => respond(async () => {
+    if (profile !== activeProfile || activeRuntime !== 'containerd') throw new ColimaError('errorRuntimeUnsupported');
+    try {
+      return await colima.containerdVersion(profile);
+    } catch (error) {
+      const detail = error instanceof ColimaError ? translate(locale, error.key, error.parameters) : errorDetail(error);
+      throw new ColimaError('errorContainerdVersion', { detail });
+    }
+  }));
   ipcMain.handle('colima:operation', () => colimaOperation);
-  ipcMain.handle('colima:perform', (_event, action: unknown, profile: unknown) => respond(() => performColima(action, profile)));
+  ipcMain.handle('colima:perform', (_event, action: unknown, profile: unknown, runtime: unknown) =>
+    respond(() => performColima(action, profile, runtime)));
   ipcMain.handle('colima:select-profile', (_event, profile: unknown) => respond(async () => {
     if (actionInProgress) throw new ColimaError('errorBusy');
     if (!usableProfileName(profile)) throw new ColimaError('errorInvalidProfile');
@@ -434,9 +564,8 @@ if (lockError !== null) {
     updateTray();
     try {
       await mirrorsReady;
-      if (profile !== 'default' && !(await colima.snapshot()).instances.some((item) => item.name === profile)) {
-        throw new ColimaError('errorProfileMissing');
-      }
+      const instance = profile === 'default' ? undefined : (await colima.snapshot()).instances.find((item) => item.name === profile);
+      if (profile !== 'default' && !instance) throw new ColimaError('errorProfileMissing');
       const directory = await configDirectory(os.homedir(), process.env, process.platform);
       const socketPath = path.join(directory, profile, 'docker.sock');
       const nextDocker = createDockerService(socketPath);
@@ -448,7 +577,9 @@ if (lockError !== null) {
         throw new ColimaError('errorDefaultMirrors', { detail: errorDetail(error) });
       }
       activeProfile = profile;
+      activeRuntime = instance ? managementRuntime(instance.runtime) : defaultRuntime;
       activeSocket = socketPath;
+      activeIncusSocket = path.join(directory, profile, 'incus.sock');
       docker = nextDocker;
       volumes = nextVolumes;
       settings = nextSettings;
@@ -476,28 +607,28 @@ if (lockError !== null) {
   }));
   ipcMain.handle('docker:list-containers', () => respond(async () => {
     try {
-      return await docker.listContainers();
+      return activeRuntime === 'incus' ? await incus().listContainers() : await resources().listContainers();
     } catch (error) {
       throw new ColimaError('errorDocker', { detail: errorDetail(error) });
     }
   }));
   ipcMain.handle('docker:metrics', () => respond(async () => {
     try {
-      return await docker.metrics();
+      return await resources().metrics();
     } catch (error) {
       throw new ColimaError('errorDockerMetrics', { detail: errorDetail(error) });
     }
   }));
   ipcMain.handle('docker:image', (_event, id: unknown) => respond(async () => {
     try {
-      return await docker.image(id);
+      return await resources().image(id);
     } catch (error) {
       throw new ColimaError('errorDockerImage', { detail: errorDetail(error) });
     }
   }));
   ipcMain.handle('docker:container-properties', (_event, id: unknown) => respond(async () => {
     try {
-      return await docker.containerProperties(id);
+      return activeRuntime === 'incus' ? await incus().containerProperties(id) : await resources().containerProperties(id);
     } catch (error) {
       throw new ColimaError('errorContainerProperties', { detail: errorDetail(error) });
     }
@@ -506,7 +637,7 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      return await docker.updateContainerResources(id, expected, changes);
+      return await resources().updateContainerResources(id, expected, changes);
     } catch (error) {
       throw new ColimaError('errorContainerResources', { detail: errorDetail(error) });
     } finally {
@@ -515,28 +646,28 @@ if (lockError !== null) {
   }));
   ipcMain.handle('docker:list-images', () => respond(async () => {
     try {
-      return await docker.listImages();
+      return await resources().listImages();
     } catch (error) {
       throw new ColimaError('errorDockerImages', { detail: errorDetail(error) });
     }
   }));
   ipcMain.handle('docker:inspect-image', (_event, id: unknown) => respond(async () => {
     try {
-      return await docker.inspectImage(id);
+      return await resources().inspectImage(id);
     } catch (error) {
       throw new ColimaError('errorDockerImage', { detail: errorDetail(error) });
     }
   }));
   ipcMain.handle('docker:image-history', (_event, id: unknown) => respond(async () => {
     try {
-      return await docker.imageHistory(id);
+      return await resources().imageHistory(id);
     } catch (error) {
       throw new ColimaError('errorDockerImageHistory', { detail: errorDetail(error) });
     }
   }));
   ipcMain.handle('docker:search-hub-images', (_event, query: unknown) => respond(async () => {
     try {
-      return await docker.searchHub(query);
+      return activeRuntime === 'containerd' ? await hub.searchImages(query) : await requireDocker().searchHub(query);
     } catch (error) {
       if (error instanceof ContainerCreationError) throw new ColimaError(error.key);
       throw new ColimaError('errorHubSearch', { detail: errorDetail(error) });
@@ -576,6 +707,15 @@ if (lockError !== null) {
     validateHubSender(event);
     hubLogin.cancel(event.sender.id);
   }));
+  ipcMain.handle('hub:login-token', (event, username: unknown, token: unknown) => respond(async () => {
+    try {
+      validateHubSender(event);
+      hubLogin.cancel(event.sender.id);
+      return await hub.login(username, token);
+    } catch (error) {
+      throw new ColimaError('errorHubLogin', { detail: errorDetail(error) });
+    }
+  }));
   ipcMain.handle('hub:logout', (event) => respond(async () => {
     validateHubSender(event);
     hub.logout();
@@ -604,7 +744,7 @@ if (lockError !== null) {
       const credentials = hub.credentials(repository);
       secret = credentials.password;
       actionInProgress = true;
-      await docker.pullHubImage(repository, tag, credentials, (progress) => {
+      await resources().pullHubImage(repository, tag, credentials, (progress) => {
         if (!event.sender.isDestroyed()) event.sender.send('hub:pull-progress', progress);
       });
     } catch (error) {
@@ -618,7 +758,7 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      await docker.pullPublicHubImage(repository, tag, (progress) => {
+      await resources().pullPublicHubImage(repository, tag, (progress) => {
         if (!event.sender.isDestroyed()) event.sender.send('docker:pull-image-progress', progress);
       });
     } catch (error) {
@@ -640,7 +780,7 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      return await docker.createContainer(options, (stage, detail) => {
+      return await resources().createContainer(options, (stage, detail) => {
         if (!event.sender.isDestroyed()) event.sender.send('docker:create-progress', stage, detail);
       });
     } catch (error) {
@@ -655,7 +795,7 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      await docker.runImage(id, name);
+      await resources().runImage(id, name);
     } catch (error) {
       throw new ColimaError('errorDockerImageAction', { detail: errorDetail(error) });
     } finally {
@@ -666,7 +806,7 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      await docker.tagImage(id, reference);
+      await resources().tagImage(id, reference);
     } catch (error) {
       if (error instanceof ColimaError) throw error;
       throw new ColimaError('errorDockerImageAction', { detail: errorDetail(error) });
@@ -681,11 +821,12 @@ if (lockError !== null) {
     const redact = (text: string) => credentials ? text.replaceAll(credentials.password, '[redacted]') : text;
     try {
       validateHubSender(event);
-      await docker.pushImage(target, credentials, (progress) => {
+      const progress = (progress: ImageTransferProgress) => {
         if (!event.sender.isDestroyed()) event.sender.send('docker:push-image-progress', {
           ...progress, status: redact(progress.status), layer: progress.layer ? redact(progress.layer) : undefined
         });
-      });
+      };
+      await resources().pushImage(target, credentials, progress);
     } catch (error) {
       if (error instanceof ColimaError) throw error;
       throw new ColimaError('errorDockerImagePush', { detail: redact(errorDetail(error)) });
@@ -697,7 +838,7 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      await docker.removeImage(target);
+      await resources().removeImage(target);
     } catch (error) {
       throw new ColimaError('errorDockerImageAction', { detail: errorDetail(error) });
     } finally {
@@ -706,6 +847,7 @@ if (lockError !== null) {
   }));
   ipcMain.handle('docker:list-volumes', () => respond(async () => {
     try {
+      requireDocker();
       return await volumes.list();
     } catch (error) {
       throw new ColimaError('errorDockerVolumes', { detail: errorDetail(error) });
@@ -713,6 +855,7 @@ if (lockError !== null) {
   }));
   ipcMain.handle('docker:volume-sizes', () => respond(async () => {
     try {
+      requireDocker();
       return await volumes.sizes();
     } catch (error) {
       throw new ColimaError('errorVolumeSizes', { detail: errorDetail(error) });
@@ -722,6 +865,7 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
+      requireDocker();
       await volumes.clone(source, destination);
     } catch (error) {
       throw new ColimaError('errorVolumeAction', { detail: errorDetail(error) });
@@ -733,6 +877,7 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
+      requireDocker();
       await volumes.remove(name);
     } catch (error) {
       throw new ColimaError('errorVolumeAction', { detail: errorDetail(error) });
@@ -744,7 +889,8 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      await docker.perform(action, id);
+      if (activeRuntime === 'incus') await incus().perform(action, id);
+      else await resources().perform(action, id);
     } catch (error) {
       throw new ColimaError('errorDockerAction', { name: typeof id === 'string' ? id : '?', detail: errorDetail(error) });
     } finally {
@@ -753,20 +899,23 @@ if (lockError !== null) {
   }));
   ipcMain.handle('builds:list', () => respond(async () => {
     try {
-      return await builds.list(activeSocket, desktopPreferences.getBuildBuilder(activeProfile), docker.listBuildImages);
+      if (activeRuntime === 'containerd') return await containerdBuilds.list(activeProfile);
+      return await builds.list(activeSocket, desktopPreferences.getBuildBuilder(activeProfile), requireDocker().listBuildImages);
     } catch (error) {
       throw new ColimaError('errorBuildHistory', { detail: errorDetail(error) });
     }
   }));
   ipcMain.handle('builds:check-engine', () => respond(async () => {
     try {
-      await docker.ping();
+      if (activeRuntime === 'containerd') await containerdBuilds.check(activeProfile);
+      else await requireDocker().ping();
     } catch (error) {
       throw new ColimaError('errorBuildEngine', { detail: errorDetail(error) });
     }
   }));
   ipcMain.handle('builds:list-builders', () => respond(async () => {
     try {
+      requireDocker();
       return await builds.listBuilders(activeSocket, desktopPreferences.getBuildBuilder(activeProfile));
     } catch (error) {
       throw new ColimaError('errorBuildHistory', { detail: errorDetail(error) });
@@ -807,7 +956,11 @@ if (lockError !== null) {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      await builds.remove(activeSocket, desktopPreferences.getBuildBuilder(activeProfile), builder, ids);
+      if (activeRuntime === 'containerd') await containerdBuilds.remove(activeProfile, builder, ids);
+      else {
+        requireDocker();
+        await builds.remove(activeSocket, desktopPreferences.getBuildBuilder(activeProfile), builder, ids);
+      }
     } catch (error) {
       if (error instanceof BuildTargetError) throw new ColimaError('errorBuildTarget');
       throw new ColimaError('errorBuildAction', { detail: errorDetail(error) });
@@ -818,6 +971,7 @@ if (lockError !== null) {
   ipcMain.handle('builds:choose-dockerfile', (event) => respond(async () => {
     try {
       buildOwner(event);
+      const profile = activeProfile;
       const window = BrowserWindow.fromWebContents(event.sender);
       if (!window) throw new Error('Build window is unavailable');
       const result = await dialog.showOpenDialog(window, {
@@ -826,7 +980,7 @@ if (lockError !== null) {
       });
       if (result.canceled || !result.filePaths[0]) return null;
       const source = await dockerfileSource(result.filePaths[0]);
-      buildFiles.set(buildOwner(event), source.dockerfile);
+      buildFiles.set(buildOwner(event), { profile, file: source.dockerfile });
       return source;
     } catch (error) {
       throw new ColimaError('errorBuildFile', { detail: errorDetail(error) });
@@ -835,19 +989,26 @@ if (lockError !== null) {
   ipcMain.handle('builds:run-dockerfile', (event, mode: unknown, options: unknown) => respond<BuildOutcome>(async () => {
     if (actionInProgress) throw new ColimaError('errorBusy');
     const owner = buildOwner(event);
-    const file = buildFiles.get(owner);
-    if (!file || (mode !== 'check' && mode !== 'build')) throw new ColimaError('buildFileRequired');
+    const source = buildFiles.get(owner);
+    if (!source || source.profile !== activeProfile || (mode !== 'check' && mode !== 'build')) throw new ColimaError('buildFileRequired');
     const controller = new AbortController();
     buildControllers.set(owner, controller);
     actionInProgress = true;
     try {
-      await builds.runDockerfile(mode, file, options, activeSocket, desktopPreferences.getBuildBuilder(activeProfile), controller.signal, (text) => {
+      const output = (text: string) => {
         if (!controller.signal.aborted && !event.sender.isDestroyed()) event.sender.send('builds:output', text);
-      });
+      };
+      if (activeRuntime === 'containerd') {
+        if (mode !== 'build') throw new ColimaError('errorRuntimeUnsupported');
+        await containerdBuilds.run(activeProfile, source.file, options, controller.signal, output);
+      } else {
+        requireDocker();
+        await builds.runDockerfile(mode, source.file, options, activeSocket, desktopPreferences.getBuildBuilder(activeProfile), controller.signal, output);
+      }
       return 'completed';
     } catch (error) {
-      if (controller.signal.aborted) return 'canceled';
       if (error instanceof ColimaError) throw error;
+      if (controller.signal.aborted) return 'canceled';
       if (error instanceof BuildTargetError) throw new ColimaError('errorBuildTarget');
       throw new ColimaError(mode === 'check' ? 'errorBuildCheck' : 'errorBuildRun', { detail: errorDetail(error) });
     } finally {
@@ -863,6 +1024,7 @@ if (lockError !== null) {
     buildOwner(event);
     actionInProgress = true;
     try {
+      requireDocker();
       const preferred = await builds.validatePreference(activeSocket, name);
       desktopPreferences.setBuildBuilder(activeProfile, preferred);
     } catch (error) {

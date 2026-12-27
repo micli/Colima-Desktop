@@ -115,12 +115,22 @@ test('creates and completely deletes named profiles without accepting aliases or
   const log = path.join(directory, 'commands.log');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const colima = createColima({ executable, environment: { ...environment, FAKE_COLIMA_LOG: log } });
-  await colima.perform('create', 'dev-1');
+  await colima.perform('create', 'dev-1', { runtime: 'docker' });
+  await colima.perform('create', 'sandbox', { runtime: 'containerd', mirrors: defaultRegistryMirrors });
+  if (process.platform === 'darwin') await colima.perform('create', 'system', { runtime: 'incus' });
+  await colima.perform('start', 'sandbox');
+  await assert.rejects(colima.perform('create', 'dev-1'), hasKey('errorInvalidRuntime'));
+  await assert.rejects(colima.perform('create', 'dev-1', { runtime: 'container' }), hasKey('errorInvalidRuntime'));
+  await assert.rejects(colima.perform('start', 'dev-1', { runtime: 'incus' }), hasKey('errorInvalidRuntime'));
   await colima.perform('delete', 'dev-1');
   await colima.perform('delete', 'Dev_1');
   const commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(commands.map((command) => command.args), [
-    ['start', '--profile=dev-1'],
+    ['start', '--profile=dev-1', '--runtime=docker'],
+    ['start', '--profile=sandbox', '--runtime=containerd'],
+    ...(process.platform === 'darwin' ? [['start', '--profile=system', '--runtime=incus', '--activate=false', '--kubernetes=false',
+      '--network-address=false', '--network-preferred-route=false', '--mount-inotify=false']] : []),
+    ['start', '--profile=sandbox'],
     ['delete', '--profile=dev-1', '--data', '--force'],
     ['delete', '--profile=Dev_1', '--data', '--force']
   ]);
@@ -139,11 +149,11 @@ test('passes default mirrors to Colima when starting a new instance', async (t) 
   const log = path.join(directory, 'commands.log');
   const colima = createColima({ executable, environment: { ...environment, FAKE_COLIMA_LOG: log } });
   assert.equal(await colima.supportsRegistryMirrors(), true);
-  await colima.perform('create', 'dev', undefined, defaultRegistryMirrors);
+  await colima.perform('create', 'dev', { runtime: 'docker', mirrors: defaultRegistryMirrors });
   const commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(commands.map((command) => command.args), [
     ['start', '--help'],
-    ['start', '--profile=dev', ...defaultRegistryMirrors.map((mirror) => `--registry-mirror=${mirror}`)]
+    ['start', '--profile=dev', '--runtime=docker', ...defaultRegistryMirrors.map((mirror) => `--registry-mirror=${mirror}`)]
   ]);
 });
 
@@ -169,6 +179,32 @@ test('detects component versions independently of the Colima instance list', asy
     dockerExecutable: path.join(directory, 'absent-docker')
   }).components();
   assert.deepEqual(missing, { colima: { status: 'missing' }, buildx: { status: 'missing' } });
+});
+
+test('reads the selected containerd server version, not a different component', async () => {
+  const options = { executable, environment: { ...environment, FAKE_CONTAINERD_TEST: '1' } };
+  const colima = createColima(options);
+  assert.equal(await colima.containerdVersion('work'), 'v2.3.1');
+  assert.equal(await colima.containerdVersion('sandbox'), 'v2.4.0');
+  await assert.rejects(createColima({
+    ...options, environment: { ...options.environment, FAKE_CONTAINERD_VERSION_OUTPUT: '{"Components":[{"Name":"runc","Version":"1.4.2"}]}' }
+  }).containerdVersion('work'), /did not report the containerd server version/);
+});
+
+test('retries Incus remote registration once without changing the selected runtime', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-incus-retry-'));
+  t.after(() => fs.rmSync(directory, { force: true, recursive: true }));
+  const log = path.join(directory, 'commands.jsonl');
+  const failure = path.join(directory, 'fail');
+  fs.writeFileSync(failure, '');
+  const colima = createColima({ executable, environment: { ...environment, FAKE_INCUS_REMOTE_FAILURE: failure, FAKE_COLIMA_LOG: log } });
+  await colima.perform('create', 'work', { runtime: 'incus' });
+  const commands: string[][] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line).args);
+  assert.deepEqual(commands.map((args) => args.slice(0, 2)), [
+    ['start', '--profile=work'], ['stop', '--profile=work'], ['start', '--profile=work']
+  ]);
+  assert.ok(commands[0]?.includes('--runtime=incus'));
+  assert.ok(!commands[2]?.some((arg) => arg.startsWith('--runtime=')));
 });
 
 test('distinguishes a missing Buildx plugin from command and version errors', async (t) => {
@@ -207,7 +243,7 @@ test('streams Colima operation output before the command finishes', async () => 
   let finished = false;
   let resolveProgress: (line: string) => void = () => {};
   const progress = new Promise<string>((resolve) => { resolveProgress = resolve; });
-  const command = colima.perform('start', 'default', resolveProgress).then(() => { finished = true; });
+  const command = colima.perform('start', 'default', { progress: resolveProgress }).then(() => { finished = true; });
   assert.equal(await progress, 'Starting virtual machine');
   assert.equal(finished, false);
   await command;
@@ -356,6 +392,54 @@ function releaseRequest(colimaName: string, buildxName: string, requests: string
     return new Response(binary);
   };
 }
+
+test('prepares only the selected runtime and bootstraps Colima without Buildx', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-runtime-dependencies-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const runtime of ['docker', 'containerd'] as const) {
+    const colimaHome = path.join(home, runtime, 'colima');
+    const directory = path.join(home, runtime, 'bin');
+    const requests: string[] = [];
+    const commands: [string, ...string[]][] = [];
+    const installed = new Set(['lima', 'limactl']);
+    if (runtime === 'docker') {
+      fs.mkdirSync(path.join(colimaHome, '_templates'), { recursive: true });
+      fs.writeFileSync(path.join(colimaHome, '_templates', 'default.yaml'), 'vmType: qemu\narch: x86_64\n');
+    }
+    const installer = createColimaInstaller({
+      directory, platform: 'darwin', architecture: 'arm64', environment: { HOME: home, COLIMA_HOME: colimaHome },
+      request: releaseRequest('colima-Darwin-arm64', '', requests),
+      run: async (command, args) => {
+        commands.push([command, ...args]);
+        if (command === '/usr/bin/sw_vers') return '14.0';
+        if (command === 'brew') {
+          for (const formula of args.slice(1)) {
+            if (formula === 'qemu') {
+              installed.add('qemu-img');
+              installed.add('qemu-system-x86_64');
+            } else installed.add(formula);
+          }
+          return '';
+        }
+        if (command.endsWith('/colima')) return 'colima version v1.2.3';
+        if (!installed.has(command)) throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+        return 'version';
+      }
+    });
+    await installer.prepareInstance('work', runtime, runtime === 'containerd', () => {});
+    const brew = commands.filter(([command]) => command === 'brew');
+    if (runtime === 'docker') assert.deepEqual(brew, [['brew', 'install', 'qemu', 'docker']]);
+    if (runtime === 'containerd') {
+      assert.deepEqual(brew, []);
+      assert.ok(!commands.some(([command]) => ['docker', 'incus', 'nerdctl'].includes(command)));
+      assert.equal(fs.readFileSync(path.join(directory, 'colima'), 'utf8'), 'official colima fixture');
+      assert.equal(requests.length, 2);
+      assert.ok(requests.every((url) => url.includes('/abiosoft/colima/')));
+    } else {
+      assert.deepEqual(requests, []);
+    }
+  }
+});
 
 test('preserves managed installations when a release fails verification', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-installer-test-'));

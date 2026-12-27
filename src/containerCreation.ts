@@ -118,25 +118,33 @@ function mountField(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-export function containerCreateCommand(request: ContainerCreateRequest, socketPath?: string): string {
-  const docker = socketPath ? `docker --host ${shellQuote(`unix://${socketPath}`)}` :
-    'docker --host "unix://$HOME/.colima/default/docker.sock"';
+export function containerCreateArguments(request: ContainerCreateRequest): { image: string; options: string[][] } {
   const image = request.image.source === 'local'
     ? request.image.id
     : `docker.io/${request.image.repository}:${request.image.tag}`;
-  const lines = [`${docker} ${request.start ? 'run --detach' : 'create'} --pull=never`];
-  if (request.name) lines.push(`  --name ${shellQuote(request.name)}`);
+  const options: string[][] = [];
+  if (request.name) options.push(['--name', request.name]);
   for (const port of request.ports) {
     const host = port.hostIp.includes(':') ? `[${port.hostIp}]` : port.hostIp;
-    lines.push(`  --publish ${shellQuote(`${host}:${port.hostPort ?? ''}:${port.containerPort}/${port.protocol}`)}`);
+    options.push(['--publish', `${host}:${port.hostPort ?? ''}:${port.containerPort}/${port.protocol}`]);
   }
   for (const mount of request.mounts) {
     const fields = [`type=${mount.type}`, `source=${mount.source}`, `target=${mount.target}`].map(mountField);
     if (mount.readOnly) fields.push('readonly');
-    lines.push(`  --mount ${shellQuote(fields.join(','))}`);
+    options.push(['--mount', fields.join(',')]);
   }
-  for (const entry of request.environment) lines.push(`  --env ${shellQuote(entry)}`);
+  for (const entry of request.environment) options.push(['--env', entry]);
+  return { image, options };
+}
+
+export function containerCreateCommand(request: ContainerCreateRequest, socketPath?: string, containerdProfile?: string): string {
+  const cli = containerdProfile ? ['colima', ...nerdctlArgs(containerdProfile, [])].map(shellQuote).join(' ')
+    : socketPath ? `docker --host ${shellQuote(`unix://${socketPath}`)}` : 'docker --host "unix://$HOME/.colima/default/docker.sock"';
+  const { image, options } = containerCreateArguments(request);
+  const lines = [`${cli} ${request.start ? 'run --detach' : 'create'} --pull=never`];
+  lines.push(...options.map((args) => `  ${args.map(shellQuote).join(' ')}`));
   lines.push(`  ${[image, ...request.command].map(shellQuote).join(' ')}`);
   const command = lines.join(' \\\n');
-  return request.image.source === 'hub' ? `${docker} pull ${shellQuote(image)} && \\\n${command}` : command;
+  return request.image.source === 'hub' ? `${cli} pull ${shellQuote(image)} && \\\n${command}` : command;
 }
+import { nerdctlArgs } from './colimaProfiles';

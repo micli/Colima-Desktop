@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { CreatableColimaRuntime } from '../../colimaProfiles';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
 import type { BuildArchitecture, BuildHistorySnapshot, BuildRecord, DesktopBridge, LocalizedMessage } from '../../types';
 import { DockerfileBuild } from './DockerfileBuild';
@@ -33,7 +34,8 @@ interface Props {
   bridge: DesktopBridge | undefined;
   profile: string;
   visible: boolean;
-  dockerAvailable: boolean;
+  runtime: CreatableColimaRuntime | null;
+  available: boolean;
   architecture: BuildArchitecture | '';
 }
 
@@ -55,7 +57,7 @@ function imageCells(record: BuildRecord, part: 'name' | 'tag') {
   });
 }
 
-export function Builds({ t, locale, bridge, profile, visible: pageVisible, dockerAvailable, architecture }: Props) {
+export function Builds({ t, locale, bridge, profile, visible: pageVisible, runtime, available, architecture }: Props) {
   const columnPicker = useDismissableDetails();
   const [snapshot, setSnapshot] = useState<BuildHistorySnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -107,14 +109,14 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, docke
   }, []);
 
   useEffect(() => {
-    if (!pageVisible) return;
+    if (!pageVisible || !runtime) return;
     void refresh();
     return () => { request.current++; };
-  }, [refresh, dockerAvailable, pageVisible]);
+  }, [refresh, available, runtime, pageVisible]);
 
   useEffect(() => {
     setEngine(null);
-    if (!bridge || !dockerAvailable || !pageVisible) return;
+    if (!bridge || !available || !pageVisible) return;
     let current = true;
     let timer: number | undefined;
     const check = async () => {
@@ -134,7 +136,7 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, docke
       current = false;
       window.clearTimeout(timer);
     };
-  }, [bridge, dockerAvailable, engineRequest, pageVisible, profile]);
+  }, [bridge, available, engineRequest, pageVisible, profile]);
 
   const search = query.trim().toLocaleLowerCase();
   const filtered = (snapshot?.builds ?? [])
@@ -148,7 +150,7 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, docke
   const selectedVisible = visible.filter((record) => selected.includes(record.id));
   const busy = loading || working;
   const engineStatus = engine?.profile === profile ? engine : null;
-  const engineReady = dockerAvailable && !!engineStatus && !engineStatus.error;
+  const engineReady = available && !!engineStatus && !engineStatus.error;
   const selectedBuilder = snapshot?.selectedBuilder ?? null;
   const builderReady = !!selectedBuilder;
 
@@ -212,7 +214,7 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, docke
 
   return <section id="builds" className="instances-section builds-section">
     <div className="section-heading builds-heading">
-      <div><h1>{t('builds')}</h1><p>{t('buildScopeHint')}</p></div>
+      <div><h1>{t('builds')}</h1><p>{t(runtime === 'containerd' ? 'containerdBuildScope' : 'buildScopeHint')}</p></div>
       <div className="build-heading-actions">
         <div className="build-selected-builder"><strong>{t('selectedBuilder')}</strong><span>{selectedBuilder ?? '—'}</span>
           <small>{t('activeInstance')}: {profile}</small></div>
@@ -222,8 +224,8 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, docke
     </div>
 
     {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
-    {!dockerAvailable && !loading && <div className="notice" role="status">{t('buildLocalUnavailable')}</div>}
-    {dockerAvailable && engineStatus?.error && <div className="notice notice-error" role="alert">{t(engineStatus.error.key, engineStatus.error.parameters)}</div>}
+    {!available && !loading && <div className="notice" role="status">{t(runtime === 'containerd' ? 'containerdBuildUnavailable' : 'buildLocalUnavailable')}</div>}
+    {available && engineStatus?.error && <div className="notice notice-error" role="alert">{t(engineStatus.error.key, engineStatus.error.parameters)}</div>}
     {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
     {engineReady && !selectedBuilder && !loading && !loadError && <div className="notice" role="status">{t('settingsNoBuilders')}</div>}
     {snapshot?.preferredBuilder && snapshot.preferredBuilder !== selectedBuilder && engineReady &&
@@ -261,7 +263,7 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, docke
         <button className="button button-icon build-sort" type="button" title={t('buildCreated')} aria-label={t('buildCreated')} onClick={() => setDescending((value) => !value)}>
           <Icon name={descending ? 'sortDescending' : 'sortAscending'} />
         </button>
-        <button className="button button-icon" type="button" title={t('refreshBuildHistory')} aria-label={t('refreshBuildHistory')} disabled={!bridge || busy}
+        <button className="button button-icon" type="button" title={t('refreshBuildHistory')} aria-label={t('refreshBuildHistory')} disabled={!bridge || busy || !runtime}
           onClick={() => { setEngineRequest((previous) => previous + 1); void refresh(); }}><Icon name="refresh" /></button>
         <label className="build-mine-toggle"><input type="checkbox" checked={onlyMine} onChange={(event) => {
           setOnlyMine(event.currentTarget.checked);
@@ -323,7 +325,8 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, docke
     </section>
 
     {dialog === 'build' && bridge && <DockerfileBuild t={t} bridge={bridge} builder={selectedBuilder ?? undefined}
-      profile={profile} available={engineReady && builderReady} initialArchitecture={architecture} onBuilt={buildCompleted} onClose={closeDialog} />}
+      profile={profile} available={engineReady && builderReady} containerd={runtime === 'containerd'}
+      initialArchitecture={architecture} onBuilt={buildCompleted} onClose={closeDialog} />}
     {dialog === 'delete' && <div className="dialog-backdrop" onKeyDown={(event) => dialogKeys(event, closeDialog)}>
       <div className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="build-dialog-title">
           <h2 id="build-dialog-title">{t('deleteBuilds')}</h2>

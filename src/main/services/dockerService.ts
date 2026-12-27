@@ -2,12 +2,15 @@
 import os from 'node:os';
 import path from 'node:path';
 import { isIP } from 'node:net';
+import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import Docker from 'dockerode';
 import { ContainerCreationError, validateContainerCreate, validateContainerPorts, validateHubQuery, validHubRepository, validImageTag } from '../../containerCreation';
 import { errorDetail } from '../../errors';
-import type { ContainerCreateResult, ContainerCreateStage, ContainerImage, ContainerMetrics, ContainerProperties, ContainerPullProgress, ContainerResourceChanges, ContainerResources, ContainerResourceUpdateResult, ContainerSummary, HubImage, ImageHistoryEntry, ImageSummary, ImageTarget } from '../../types';
+import { taggedImageReference } from '../../imageReferences';
+import { ColimaError, commandEnvironment } from './colimaService';
+import type { ContainerCreateResult, ContainerCreateStage, ContainerImage, ContainerMetrics, ContainerProperties, ContainerResourceChanges, ContainerResources, ContainerResourceUpdateResult, ContainerSummary, HubImage, ImageHistoryEntry, ImageSummary, ImageTarget, ImageTransferProgress } from '../../types';
 
 export class ContainerStartError extends Error {
   constructor(readonly id: string, readonly detail: string) {
@@ -185,8 +188,9 @@ function containerImageReference(reference: string, aliases: string[]): string |
   return reference.lastIndexOf(':') > reference.lastIndexOf('/') ? reference : `${reference}:latest`;
 }
 
-async function consumePull(stream: NodeJS.ReadableStream, progress: (detail: ContainerPullProgress) => void): Promise<void> {
-  if (!(stream instanceof Readable)) throw new Error('Invalid image pull stream');
+async function consumeImageTransfer(stream: NodeJS.ReadableStream, progress: (detail: ImageTransferProgress) => void,
+  action: 'pull' | 'push' = 'pull'): Promise<void> {
+  if (!(stream instanceof Readable)) throw new Error(`Invalid image ${action} stream`);
   const decoder = new StringDecoder('utf8');
   let pending = '';
   let messages = 0;
@@ -196,9 +200,9 @@ async function consumePull(stream: NodeJS.ReadableStream, progress: (detail: Con
     try {
       value = JSON.parse(line);
     } catch {
-      throw new Error('Invalid image pull response');
+      throw new Error(`Invalid image ${action} response`);
     }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid image pull response');
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid image ${action} response`);
     messages++;
     if ('errorDetail' in value && value.errorDetail && typeof value.errorDetail === 'object' &&
         'message' in value.errorDetail && typeof value.errorDetail.message === 'string') {
@@ -206,7 +210,7 @@ async function consumePull(stream: NodeJS.ReadableStream, progress: (detail: Con
     }
     if ('error' in value && typeof value.error === 'string' && value.error) throw new Error(value.error);
     if ('status' in value && typeof value.status === 'string' && value.status.trim()) {
-      const detail: ContainerPullProgress = { status: value.status.trim().slice(0, 160) };
+      const detail: ImageTransferProgress = { status: value.status.trim().slice(0, 160) };
       if ('id' in value && typeof value.id === 'string' && value.id.trim()) detail.layer = value.id.trim().slice(0, 128);
       if ('progressDetail' in value && value.progressDetail && typeof value.progressDetail === 'object' &&
           'current' in value.progressDetail && 'total' in value.progressDetail &&
@@ -222,7 +226,7 @@ async function consumePull(stream: NodeJS.ReadableStream, progress: (detail: Con
   }
   for await (const chunk of stream) {
     pending += decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    if (pending.length > 1024 * 1024) throw new Error('Image pull response is too large');
+    if (pending.length > 1024 * 1024) throw new Error(`Image ${action} response is too large`);
     let end = pending.indexOf('\n');
     while (end !== -1) {
       processLine(pending.slice(0, end));
@@ -232,7 +236,37 @@ async function consumePull(stream: NodeJS.ReadableStream, progress: (detail: Con
   }
   pending += decoder.end();
   processLine(pending);
-  if (!messages) throw new Error('Empty image pull response');
+  if (!messages) throw new Error(`Empty image ${action} response`);
+}
+
+function pushWithDockerCli(socketPath: string, reference: string, progress: (detail: ImageTransferProgress) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const env = commandEnvironment();
+    for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH']) delete env[key];
+    const child = spawn('docker', ['--host', `unix://${socketPath}`, 'image', 'push', '--', reference],
+      { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let tail = '';
+    const flushers = [child.stdout, child.stderr].map((stream) => {
+      let pending = '';
+      const emit = (line: string) => {
+        const clean = line.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim();
+        if (clean) progress({ status: clean.slice(0, 500) });
+      };
+      stream.setEncoding('utf8').on('data', (chunk: string) => {
+        tail = (tail + chunk).slice(-2000);
+        const lines = (pending + chunk).split(/[\r\n]/);
+        pending = (lines.pop() ?? '').slice(-500);
+        for (const line of lines) emit(line);
+      });
+      return () => emit(pending);
+    });
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      for (const flush of flushers) flush();
+      if (code === 0) resolve();
+      else reject(new Error(tail.trim() || `Docker push exited with ${signal ?? code}`));
+    });
+  });
 }
 
 async function mapContainers<T>(containers: Docker.ContainerInfo[], operation: (container: Docker.ContainerInfo) => Promise<T>): Promise<T[]> {
@@ -273,13 +307,22 @@ export function createDockerService(socketPath = defaultDockerSocket) {
   const searchDocker = new Docker({ socketPath, timeout: 45_000 });
   const pullDocker = new Docker({ socketPath, timeout: 300_000 });
 
-  async function pullPublicHubImage(repository: unknown, tag: unknown, progress: (detail: ContainerPullProgress) => void = () => {}): Promise<void> {
-    if (typeof repository !== 'string' || !validHubRepository(repository) ||
-        typeof tag !== 'string' || !validImageTag(tag)) throw new ContainerCreationError('invalidCreateImage');
-    await consumePull(await pullDocker.pull(`docker.io/${repository}:${tag}`), progress);
+  async function findLocalImageId(reference: string): Promise<string | null> {
+    try {
+      return (await docker.getImage(encodeURIComponent(reference)).inspect()).Id;
+    } catch (error) {
+      if (record(error) && error.statusCode === 404) return null;
+      throw error;
+    }
   }
 
-  async function createContainer(value: unknown, progress: (stage: ContainerCreateStage, detail?: ContainerPullProgress) => void = () => {}): Promise<ContainerCreateResult> {
+  async function pullPublicHubImage(repository: unknown, tag: unknown, progress: (detail: ImageTransferProgress) => void = () => {}): Promise<void> {
+    if (typeof repository !== 'string' || !validHubRepository(repository) ||
+        typeof tag !== 'string' || !validImageTag(tag)) throw new ContainerCreationError('invalidCreateImage');
+    await consumeImageTransfer(await pullDocker.pull(`docker.io/${repository}:${tag}`), progress);
+  }
+
+  async function createContainer(value: unknown, progress: (stage: ContainerCreateStage, detail?: ImageTransferProgress) => void = () => {}): Promise<ContainerCreateResult> {
     const request = validateContainerCreate(value);
     validatePortBindings(request.ports);
     let image: string;
@@ -328,6 +371,10 @@ export function createDockerService(socketPath = defaultDockerSocket) {
   }
 
   return {
+    async ping(): Promise<void> {
+      await docker.ping();
+    },
+
     async containerProperties(id: unknown): Promise<ContainerProperties> {
       return properties(await docker.getContainer(containerId(id)).inspect());
     },
@@ -426,6 +473,10 @@ export function createDockerService(socketPath = defaultDockerSocket) {
       return imageDetails(await docker.getImage(container.Image).inspect());
     },
 
+    async listBuildImages() {
+      return (await docker.listImages({ all: true })).map(({ Id, RepoTags, RepoDigests }) => ({ Id, RepoTags, RepoDigests }));
+    },
+
     async listImages(): Promise<ImageSummary[]> {
       const [images, containers] = await Promise.all([
         docker.listImages(),
@@ -479,10 +530,33 @@ export function createDockerService(socketPath = defaultDockerSocket) {
     createContainer,
     pullPublicHubImage,
 
-    async pullHubImage(repository: unknown, tag: unknown, authconfig: Docker.AuthConfig, progress: (detail: ContainerPullProgress) => void): Promise<void> {
+    async pullHubImage(repository: unknown, tag: unknown, authconfig: Docker.AuthConfig, progress: (detail: ImageTransferProgress) => void): Promise<void> {
       if (typeof repository !== 'string' || !validHubRepository(repository) || !repository.includes('/') ||
           typeof tag !== 'string' || !validImageTag(tag)) throw new Error('Invalid Docker Hub image');
-      await consumePull(await pullDocker.pull(`docker.io/${repository}:${tag}`, { authconfig }), progress);
+      await consumeImageTransfer(await pullDocker.pull(`docker.io/${repository}:${tag}`, { authconfig }), progress);
+    },
+
+    async tagImage(id: unknown, value: unknown): Promise<void> {
+      const source = imageId(id);
+      const destination = taggedImageReference(value);
+      if (!destination) throw new ColimaError('invalidImageReference');
+      const existing = await findLocalImageId(destination.reference);
+      if (existing !== null && existing !== source) throw new ColimaError('imageTagConflict', { image: destination.reference });
+      if (existing === null) await docker.getImage(source).tag({ repo: destination.repository, tag: destination.tag });
+    },
+
+    async pushImage(value: unknown, hubAuth: Docker.AuthConfig | null, progress: (detail: ImageTransferProgress) => void): Promise<void> {
+      const target = imageTarget(value);
+      const destination = taggedImageReference(target.reference);
+      if (!destination) throw new ColimaError('invalidImageReference');
+      if (await findLocalImageId(destination.reference) !== target.id) throw new ColimaError('imagePushSourceChanged');
+      if (destination.dockerHub && hubAuth) {
+        const stream = await pullDocker.getImage(encodeURIComponent(destination.qualifiedRepository))
+          .push({ tag: destination.tag, authconfig: hubAuth });
+        await consumeImageTransfer(stream, progress, 'push');
+      } else {
+        await pushWithDockerCli(socketPath, destination.reference, progress);
+      }
     },
 
     async runImage(id: unknown, name: unknown): Promise<void> {

@@ -8,6 +8,9 @@ if (process.env.TEST_CLOSE_ON_SIGUSR1 === '1') process.on('SIGUSR1', () => Brows
 if (process.env.TEST_ERROR_BOX_LOG) {
   dialog.showErrorBox = (title, content) => fs.writeFileSync(process.env.TEST_ERROR_BOX_LOG, `${title}\n${content}`);
 }
+if (process.env.TEST_DOCKERFILE) {
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [process.env.TEST_DOCKERFILE] });
+}
 app.requestSingleInstanceLock = () => true;
 if (process.env.TEST_EXTERNAL_URL_LOG) {
   const log = process.env.TEST_EXTERNAL_URL_LOG;

@@ -1,17 +1,24 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
-import type { BuildHistorySnapshot, BuildRecord, DesktopBridge, LocalizedMessage } from '../../types';
+import type { BuildArchitecture, BuildHistorySnapshot, BuildRecord, DesktopBridge, LocalizedMessage } from '../../types';
+import { DockerfileBuild } from './DockerfileBuild';
 import { relativeTime } from './format';
 import { Icon } from './icons';
+import { imageName } from './imageUtils';
 import { BridgeError, dialogKeys, localizedError, unwrap, useDismissableDetails } from './uiUtils';
 
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
-type Column = 'name' | 'id' | 'builder' | 'duration' | 'created' | 'author';
+type Column = 'image' | 'tag' | 'name' | 'id' | 'builder' | 'duration' | 'created' | 'author';
 type BuildFilter = 'all' | 'completed' | 'failed';
-type Dialog = 'delete' | 'builders';
+type Dialog = 'delete' | 'build';
+
+const startupRetryDelay = 2_000;
+const engineCheckDelay = 30_000;
 
 const columns: { id: Column; label: TranslationKey }[] = [
+  { id: 'image', label: 'buildImageName' },
+  { id: 'tag', label: 'imageTag' },
   { id: 'name', label: 'buildName' },
   { id: 'id', label: 'buildId' },
   { id: 'builder', label: 'buildBuilder' },
@@ -24,6 +31,10 @@ interface Props {
   t: Translate;
   locale: Locale;
   bridge: DesktopBridge | undefined;
+  profile: string;
+  visible: boolean;
+  dockerAvailable: boolean;
+  architecture: BuildArchitecture | '';
 }
 
 function createdTime(record: BuildRecord, locale: Locale): string {
@@ -31,20 +42,34 @@ function createdTime(record: BuildRecord, locale: Locale): string {
   return Number.isFinite(timestamp) ? relativeTime(timestamp, locale) : record.createdAt || '—';
 }
 
-export function Builds({ t, locale, bridge }: Props) {
+function matchesSearch(record: BuildRecord, search: string): boolean {
+  return !search || [record.name, ...record.imageReferences, record.id, record.builder, record.author]
+    .some((value) => value.toLocaleLowerCase().includes(search));
+}
+
+function imageCells(record: BuildRecord, part: 'name' | 'tag') {
+  if (!record.imageReferences.length) return '—';
+  return record.imageReferences.map((reference) => {
+    const value = imageName(reference)[part];
+    return <span className="build-image-value" key={reference} title={value ?? undefined}>{value ?? '—'}</span>;
+  });
+}
+
+export function Builds({ t, locale, bridge, profile, visible: pageVisible, dockerAvailable, architecture }: Props) {
   const columnPicker = useDismissableDetails();
   const [snapshot, setSnapshot] = useState<BuildHistorySnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [working, setWorking] = useState(false);
   const [loadError, setLoadError] = useState<LocalizedMessage | null>(null);
+  const [engine, setEngine] = useState<{ profile: string; error: LocalizedMessage | null } | null>(null);
+  const [engineRequest, setEngineRequest] = useState(0);
   const [actionError, setActionError] = useState<LocalizedMessage | null>(null);
   const [notice, setNotice] = useState<LocalizedMessage | null>(null);
   const [query, setQuery] = useState('');
   const [onlyMine, setOnlyMine] = useState(false);
   const [filter, setFilter] = useState<BuildFilter>('all');
   const [selected, setSelected] = useState<string[]>([]);
-  const [visibleColumns, setVisibleColumns] = useState<Column[]>(columns.map((column) => column.id));
-  const [tab, setTab] = useState<'history' | 'active'>('history');
+  const [visibleColumns, setVisibleColumns] = useState<Column[]>(columns.filter(({ id }) => id !== 'name').map(({ id }) => id));
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
@@ -61,7 +86,7 @@ export function Builds({ t, locale, bridge }: Props) {
       const result = unwrap(await bridge.listBuildHistory());
       if (active.current && current === request.current) {
         setSnapshot(result);
-        setLoadError(null);
+        setLoadError(result.historyError ?? null);
       }
     } catch (error) {
       if (active.current && current === request.current) {
@@ -75,32 +100,69 @@ export function Builds({ t, locale, bridge }: Props) {
 
   useEffect(() => {
     active.current = true;
-    void refresh();
     return () => {
       active.current = false;
       request.current++;
     };
-  }, [refresh]);
+  }, []);
+
+  useEffect(() => {
+    if (!pageVisible) return;
+    void refresh();
+    return () => { request.current++; };
+  }, [refresh, dockerAvailable, pageVisible]);
+
+  useEffect(() => {
+    setEngine(null);
+    if (!bridge || !dockerAvailable || !pageVisible) return;
+    let current = true;
+    let timer: number | undefined;
+    const check = async () => {
+      let delay = startupRetryDelay;
+      try {
+        unwrap(await bridge.checkBuildEngine());
+        delay = engineCheckDelay;
+        if (current) setEngine({ profile, error: null });
+      } catch (error) {
+        if (current) setEngine({ profile, error: localizedError(error) });
+      } finally {
+        if (current) timer = window.setTimeout(() => void check(), delay);
+      }
+    };
+    void check();
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [bridge, dockerAvailable, engineRequest, pageVisible, profile]);
 
   const search = query.trim().toLocaleLowerCase();
   const filtered = (snapshot?.builds ?? [])
     .filter((record) => !onlyMine || record.author !== 'N/A')
     .filter((record) => filter === 'all' || (filter === 'completed') === (record.status.toLocaleLowerCase() === 'completed'))
-    .filter((record) => !search || [record.name, record.id, record.builder, record.author]
-      .some((value) => value.toLocaleLowerCase().includes(search)))
+    .filter((record) => matchesSearch(record, search))
     .sort((left, right) => (Date.parse(left.createdAt) - Date.parse(right.createdAt)) * (descending ? -1 : 1));
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pageCount - 1);
   const visible = filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
   const selectedVisible = visible.filter((record) => selected.includes(record.id));
   const busy = loading || working;
+  const engineStatus = engine?.profile === profile ? engine : null;
+  const engineReady = dockerAvailable && !!engineStatus && !engineStatus.error;
+  const selectedBuilder = snapshot?.selectedBuilder ?? null;
+  const builderReady = !!selectedBuilder;
+
+  useEffect(() => {
+    if (!pageVisible || !engineReady || builderReady || busy) return;
+    const timer = window.setTimeout(() => void refresh(), startupRetryDelay);
+    return () => window.clearTimeout(timer);
+  }, [engineReady, builderReady, busy, pageVisible, refresh]);
 
   useEffect(() => {
     const visibleIds = new Set((snapshot?.builds ?? [])
       .filter((record) => !onlyMine || record.author !== 'N/A')
       .filter((record) => filter === 'all' || (filter === 'completed') === (record.status.toLocaleLowerCase() === 'completed'))
-      .filter((record) => !search || [record.name, record.id, record.builder, record.author]
-        .some((value) => value.toLocaleLowerCase().includes(search)))
+      .filter((record) => matchesSearch(record, search))
       .map((record) => record.id));
     setSelected((previous) => previous.filter((id) => visibleIds.has(id)));
   }, [snapshot, onlyMine, filter, search]);
@@ -117,14 +179,14 @@ export function Builds({ t, locale, bridge }: Props) {
   }
 
   async function removeBuilds() {
-    if (!bridge || workingRef.current || selected.length === 0) return;
+    if (!bridge || !selectedBuilder || workingRef.current || selected.length === 0) return;
     workingRef.current = true;
     setWorking(true);
     setActionError(null);
     setNotice(null);
     setDialog(null);
     try {
-      unwrap(await bridge.removeBuilds(selected));
+      unwrap(await bridge.removeBuilds(selectedBuilder, selected));
       setSelected([]);
       setNotice({ key: 'buildDeleteComplete', parameters: { count: selected.length } });
       await refresh();
@@ -136,67 +198,44 @@ export function Builds({ t, locale, bridge }: Props) {
     }
   }
 
-  async function importBuilds() {
-    if (!bridge || workingRef.current || busy) return;
-    workingRef.current = true;
-    setWorking(true);
+  function buildCompleted(image: string) {
     setActionError(null);
-    setNotice(null);
-    try {
-      const imported = unwrap(await bridge.importBuild());
-      if (imported) {
-        setNotice({ key: 'buildImportComplete', parameters: {} });
-        await refresh();
-      }
-    } catch (error) {
-      if (active.current) setActionError(localizedError(error));
-    } finally {
-      workingRef.current = false;
-      if (active.current) setWorking(false);
-    }
-  }
-
-  async function useBuilder(name: string) {
-    if (!bridge || workingRef.current || name === snapshot?.selectedBuilder) return;
-    workingRef.current = true;
-    setWorking(true);
-    setActionError(null);
-    try {
-      unwrap(await bridge.useBuildBuilder(name));
-      setDialog(null);
-      await refresh();
-    } catch (error) {
-      setActionError(localizedError(error));
-    } finally {
-      workingRef.current = false;
-      if (active.current) setWorking(false);
-    }
+    setNotice({ key: 'buildImageLoaded', parameters: { image } });
+    setQuery('');
+    setFilter('all');
+    setOnlyMine(false);
+    setSelected([]);
+    setPage(0);
+    setDescending(true);
+    void refresh();
   }
 
   return <section id="builds" className="instances-section builds-section">
     <div className="section-heading builds-heading">
       <div><h1>{t('builds')}</h1><p>{t('buildScopeHint')}</p></div>
       <div className="build-heading-actions">
-        <div className="build-selected-builder"><strong>{t('selectedBuilder')}</strong><span>{snapshot?.selectedBuilder ?? '—'}</span></div>
-        <button className="button button-primary" type="button" disabled={busy} onClick={() => void importBuilds()}><Icon name="download" />{t('importBuilds')}</button>
-        <button className="button button-primary" type="button" disabled={!snapshot?.builders.length || busy} onClick={() => setDialog('builders')}><Icon name="settings" />{t('builderSettings')}</button>
+        <div className="build-selected-builder"><strong>{t('selectedBuilder')}</strong><span>{selectedBuilder ?? '—'}</span>
+          <small>{t('activeInstance')}: {profile}</small></div>
+        <button className="button button-primary" type="button" disabled={!bridge || working || !engineReady || !builderReady}
+          onClick={() => setDialog('build')}><Icon name="plus" />{t('newBuild')}</button>
       </div>
     </div>
 
     {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
+    {!dockerAvailable && !loading && <div className="notice" role="status">{t('buildLocalUnavailable')}</div>}
+    {dockerAvailable && engineStatus?.error && <div className="notice notice-error" role="alert">{t(engineStatus.error.key, engineStatus.error.parameters)}</div>}
     {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
+    {engineReady && !selectedBuilder && !loading && !loadError && <div className="notice" role="status">{t('settingsNoBuilders')}</div>}
+    {snapshot?.preferredBuilder && snapshot.preferredBuilder !== selectedBuilder && engineReady &&
+      <div className="notice" role="status">{t('buildBuilderPreferenceUnavailable', { name: snapshot.preferredBuilder })}</div>}
+    {snapshot?.imageDetailsError && <div className="notice notice-error" role="alert">{t('errorBuildImageDetails', { detail: snapshot.imageDetailsError })}</div>}
     {actionError && <div className="notice notice-error" role="alert">{t(actionError.key, actionError.parameters)}</div>}
     <div className="build-history-banner">
       <div><Icon name="layers" /></div>
-      <p>{t('buildHistory')} · {snapshot?.selectedBuilder ?? '—'}</p>
+      <p id="build-history-title">{t('buildHistory')} · {snapshot?.selectedBuilder ?? '—'}</p>
     </div>
 
-    <div className="image-tabs build-tabs" role="tablist" aria-label={t('builds')}>
-      <button className={`image-tab${tab === 'history' ? ' active' : ''}`} type="button" role="tab" aria-selected={tab === 'history'} onClick={() => setTab('history')}>{t('buildHistory')}</button>
-      <button className={`image-tab${tab === 'active' ? ' active' : ''}`} type="button" role="tab" aria-selected={tab === 'active'} onClick={() => setTab('active')}>{t('activeBuilds')}</button>
-    </div>
-
-    {tab === 'history' ? <>
+    <section aria-labelledby="build-history-title">
       <div className="build-tools">
         <label className="search"><Icon name="search" /><input type="search" placeholder={t('searchBuilds')} aria-label={t('searchBuilds')} value={query} onChange={(event) => {
           setQuery(event.currentTarget.value);
@@ -222,6 +261,8 @@ export function Builds({ t, locale, bridge }: Props) {
         <button className="button button-icon build-sort" type="button" title={t('buildCreated')} aria-label={t('buildCreated')} onClick={() => setDescending((value) => !value)}>
           <Icon name={descending ? 'sortDescending' : 'sortAscending'} />
         </button>
+        <button className="button button-icon" type="button" title={t('refreshBuildHistory')} aria-label={t('refreshBuildHistory')} disabled={!bridge || busy}
+          onClick={() => { setEngineRequest((previous) => previous + 1); void refresh(); }}><Icon name="refresh" /></button>
         <label className="build-mine-toggle"><input type="checkbox" checked={onlyMine} onChange={(event) => {
           setOnlyMine(event.currentTarget.checked);
           setPage(0);
@@ -245,6 +286,7 @@ export function Builds({ t, locale, bridge }: Props) {
           <tbody>
             {loading && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('buildHistoryLoading')}</td></tr>}
             {!loading && loadError && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('buildHistoryUnavailable')}</td></tr>}
+            {!loading && !loadError && selectedBuilder && snapshot?.builds.length === 0 && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('noBuildHistory')}</td></tr>}
             {!loading && !loadError && !!snapshot?.builds.length && filtered.length === 0 && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>
               {t('noBuildMatches')}
             </td></tr>}
@@ -254,7 +296,9 @@ export function Builds({ t, locale, bridge }: Props) {
               <td><span className={`build-status-icon${record.status.toLocaleLowerCase() === 'completed' ? ' success' : ' failed'}`} role="img" aria-label={`${t('buildStatus')}: ${record.status}`}>
                 <Icon name={record.status.toLocaleLowerCase() === 'completed' ? 'check' : 'close'} />
               </span></td>
-              {visibleColumns.includes('name') && <td className="instance-name">{record.name}</td>}
+              {visibleColumns.includes('image') && <td className="instance-name">{imageCells(record, 'name')}</td>}
+              {visibleColumns.includes('tag') && <td>{imageCells(record, 'tag')}</td>}
+              {visibleColumns.includes('name') && <td>{record.name}</td>}
               {visibleColumns.includes('id') && <td className="font-mono">{record.id.slice(0, 8)}</td>}
               {visibleColumns.includes('builder') && <td><span className="build-builder-label">{record.builder}</span></td>}
               {visibleColumns.includes('duration') && <td>{record.duration}</td>}
@@ -267,7 +311,7 @@ export function Builds({ t, locale, bridge }: Props) {
         </table>
       </div>
       <div className="build-pagination">
-        <div>{snapshot && !loading ? t('shownBuilds', { shown: filtered.length, total: snapshot.builds.length }) : ''}</div>
+        <div>{snapshot && !loading && !loadError ? t('shownBuilds', { shown: filtered.length, total: snapshot.builds.length }) : ''}</div>
         <label><span>{t('buildPageSize')}</span><select value={pageSize} onChange={(event) => {
           setPageSize(Number(event.currentTarget.value));
           setPage(0);
@@ -276,25 +320,16 @@ export function Builds({ t, locale, bridge }: Props) {
         <button className="button button-icon" type="button" aria-label={t('previousPage')} disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}><Icon name="chevronLeft" /></button>
         <button className="button button-icon" type="button" aria-label={t('nextPage')} disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}><Icon name="chevronRight" /></button>
       </div>
-    </> : <div className="build-empty-state"><span className="build-empty-icon"><Icon name="layers" /></span><p>{t('noActiveBuilds')}</p></div>}
+    </section>
 
-    {dialog && <div className="dialog-backdrop" onKeyDown={(event) => dialogKeys(event, closeDialog)}>
-      <div className="confirm-dialog" role={dialog === 'delete' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-labelledby="build-dialog-title">
-        {dialog === 'delete' && <>
+    {dialog === 'build' && bridge && <DockerfileBuild t={t} bridge={bridge} builder={selectedBuilder ?? undefined}
+      profile={profile} available={engineReady && builderReady} initialArchitecture={architecture} onBuilt={buildCompleted} onClose={closeDialog} />}
+    {dialog === 'delete' && <div className="dialog-backdrop" onKeyDown={(event) => dialogKeys(event, closeDialog)}>
+      <div className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="build-dialog-title">
           <h2 id="build-dialog-title">{t('deleteBuilds')}</h2>
           <p>{t('confirmDeleteBuilds', { count: selected.length })}</p>
           <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('cancel')}</button>
             <button type="button" className="button button-danger" disabled={busy} onClick={() => void removeBuilds()}>{t('deleteBuilds')}</button></div>
-        </>}
-        {dialog === 'builders' && <>
-          <h2 id="build-dialog-title">{t('availableBuilders')}</h2>
-          <div className="build-builder-list">{snapshot?.builders.map((builder) => <div className="build-builder-option" key={builder.name}>
-            <div><strong>{builder.name}</strong><small>{t('builderDriver', { driver: builder.driver })}</small></div>
-            {builder.selected ? <span className="build-current-builder">{t('selectedBuilder')}</span> :
-              <button type="button" className="row-action" disabled={busy} onClick={() => void useBuilder(builder.name)}>{t('useBuilder')}</button>}
-          </div>)}</div>
-          <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('close')}</button></div>
-        </>}
       </div>
     </div>}
   </section>;

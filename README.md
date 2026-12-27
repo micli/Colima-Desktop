@@ -83,14 +83,14 @@ Select an instance from the list; the selection returns to `default` when the ap
 The Instances page links to official Colima documentation on profiles, resources, runtimes, and common questions, which opens in your browser.
 Switching instances in the app does not change the host Docker context, but Colima may change it when starting an instance.
 Containers, images, volumes, and instance settings use the selected instance. Docker management requires the Docker runtime; remote connections are not supported.
-Build records and builders are determined by Docker Buildx's current builder and may not belong to the selected instance.
+Builds and their history use a builder connected to the selected Colima instance.
 
 While creating, deleting, starting, or stopping instances, installing Colima, creating containers, or running local images, the window displays a waiting state and temporarily disables other controls.
-Colima output and image pull stages are shown; when Docker supplies data, the current image layer's download progress is shown as well.
+The read-only progress log scrolls to the latest output as it arrives. When Docker supplies byte counts, the dialog also shows the current image layer's download progress.
 No overall percentage is shown when overall progress cannot be determined. The interface refreshes and becomes interactive again when the operation finishes.
 
 The menu bar or system tray shows the default instance status and start/stop actions, as well as options to open the window, settings, and quit.
-The application menu and tray also open a modal About window with copyright, direct runtime dependencies, and privacy information.
+Open **About Colima Desktop** from the sidebar, application menu, or tray. The window has tabs for basic information (including the GitHub link), third-party libraries, and the privacy notice.
 Status updates approximately every 30 seconds. Closing the window leaves the app running in the background; quitting does not stop Colima. Linux desktops need system tray support.
 
 </details>
@@ -153,6 +153,7 @@ The Images page shows local Docker images for the selected instance. Search by n
 Select Pull image to search public Docker Hub images or enter a repository and tag manually, then pull it into the selected instance without creating a container.
 Public pulls do not use Docker Hub account credentials. Use My Hub for private repositories.
 Image details include Docker's build history, which may be incomplete and is not the original Dockerfile.
+Use **Tag image** on a local row to add a new tag without removing existing tags. Use **Push image** to upload only the selected tag after confirming its destination.
 Delete individual image tags after confirmation. Docker may refuse to delete an image still used by a container. Untagged images are deleted by ID.
 Status indicators include running and stopped containers. Image size totals count distinct image IDs, so shared layers may be counted more than once and the result does not represent actual disk usage.
 
@@ -164,7 +165,7 @@ Docker may automatically create an access token for browser login. Signing out i
 
 My Hub lists public repositories in that Docker ID's namespace and private repositories the account can access, with search and pagination for repositories and tags.
 Select a tag to pull it into the current instance's Docker runtime using the login credentials.
-Organization namespaces and pushing or deleting Hub images are outside this page's scope.
+My Hub does not list organization namespaces or delete remote images. To push an image, use its row in **Local images**.
 
 </details>
 

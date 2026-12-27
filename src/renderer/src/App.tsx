@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { translate } from '../../i18n';
 import { usableProfileName, validProfileName } from '../../colimaProfiles';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
-import type { ColimaInstance, ContainerPullProgress, LocalizedMessage } from '../../types';
+import type { ColimaInstance, ImageTransferProgress, LocalizedMessage } from '../../types';
 import { AboutDialog } from './AboutDialog';
 import { Builds } from './Builds';
 import { Containers } from './Containers';
@@ -61,12 +61,13 @@ function BrandLogo({ className }: { className: string }) {
 }
 
 function OperationOverlay({ operation, locale, t }: {
-  operation: { message: LocalizedMessage; detail?: string; pull?: ContainerPullProgress };
+  operation: { message: LocalizedMessage; detail?: string; transfer?: ImageTransferProgress; download?: { current: number; total: number }; lines?: string[] };
   locale: Locale;
   t: Translate;
 }) {
   const [seconds, setSeconds] = useState(0);
   const dialog = useRef<HTMLDivElement>(null);
+  const output = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.current?.focus();
@@ -77,24 +78,38 @@ function OperationOverlay({ operation, locale, t }: {
       window.requestAnimationFrame(() => { if (previous?.isConnected) previous.focus(); });
     };
   }, []);
+  const log = (operation.lines ?? (operation.detail ? [operation.detail] : [])).join('\n');
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  const { pull } = operation;
-  const current = pull?.layer ? pull.current : undefined;
-  const total = pull?.layer ? pull.total : undefined;
-  const measured = current !== undefined && total !== undefined;
+  const { transfer } = operation;
+  const current = operation.download?.current ?? (transfer?.layer ? transfer.current : undefined);
+  const total = operation.download?.total ?? (transfer?.layer ? transfer.total : undefined);
+  const measured = current !== undefined && total !== undefined && Number.isFinite(current) &&
+    Number.isFinite(total) && current >= 0 && total > 0 && current <= total;
+  useLayoutEffect(() => {
+    const element = output.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [log, measured]);
   const label = t(operation.message.key, operation.message.parameters);
   return <div className="operation-backdrop">
     <div ref={dialog} className="operation-dialog" role="dialog" aria-modal="true" aria-labelledby="operation-title" tabIndex={-1}
-      onKeyDown={(event) => { if (event.key === 'Tab' || event.key === 'Escape') event.preventDefault(); }}>
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') event.preventDefault();
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          if (document.activeElement === output.current) dialog.current?.focus();
+          else output.current?.focus();
+        }
+      }}>
       <div className="operation-heading"><span className="operation-spinner" aria-hidden="true" /><h2 id="operation-title" aria-live="polite">{label}</h2></div>
       <p>{t('waitingOperation')}</p>
-      <progress className="operation-bar" aria-label={pull?.layer ? t('pullLayer', { layer: pull.layer }) : label}
-        {...(measured ? { value: current, max: total } : {})} />
-      {pull && <div className="operation-detail" role="status">
-        {pull.layer && <strong>{t('pullLayer', { layer: pull.layer })} · </strong>}{pull.status}
+      {measured && <progress className="operation-bar" aria-label={transfer?.layer ? t('pullLayer', { layer: transfer.layer }) : label}
+        value={current} max={total} />}
+      {transfer && <div className="operation-detail" role="status">
+        {transfer.layer && <strong>{t('pullLayer', { layer: transfer.layer })} · </strong>}{transfer.status}
         {measured && <> · {formatBytes(current, locale)} / {formatBytes(total, locale)}</>}
       </div>}
-      {operation.detail && <div className="operation-detail" role="status">{operation.detail}</div>}
+      {operation.download && measured && <div className="operation-detail">{formatBytes(current, locale)} / {formatBytes(total, locale)}</div>}
+      <textarea ref={output} className="operation-output" aria-label={t('operationOutput')} readOnly value={log} />
       <div className="operation-elapsed">{t('elapsedOperation', { time })}</div>
     </div>
   </div>;
@@ -148,6 +163,8 @@ export function App() {
   const canStopSelected = selectedInstance?.status === 'Running';
   const dockerAvailable = !!canStopSelected && !!desktop.socketPath &&
     (typeof selectedInstance?.runtime !== 'string' || selectedInstance.runtime === 'docker');
+  const buildArchitecture = selectedInstance?.arch === 'aarch64' || selectedInstance?.arch === 'arm64' ? 'arm64' :
+    selectedInstance?.arch === 'x86_64' || selectedInstance?.arch === 'amd64' ? 'amd64' : '';
   const selectedStatus = loadError ? t('statusUnavailable') : !instances ? t('loadingStatus') :
     selectedInstance ? statusText(selectedInstance.status, t) : t(desktop.activeProfile === 'default' ? 'stopped' : 'statusUnavailable');
   const componentEntries = components ? [['Colima', components.colima], ['Buildx', components.buildx]] as const : [];
@@ -221,15 +238,19 @@ export function App() {
               {(componentsError || componentErrors.length > 0) && <button className="text-button guide-button" type="button" disabled={busy} onClick={() => void desktop.refreshComponents()}>{t('componentRetry')}</button>}
               {installNotice && <p className="sidebar-install-message" role="status">{t(installNotice.key, installNotice.parameters)}</p>}
               {installError && <p className="sidebar-install-message sidebar-install-error" role="alert">{t(installError.key, installError.parameters)}</p>}
-              <button className="text-button guide-button" type="button" onClick={() => void desktop.openInstallGuide()}><span>{t('installGuide')}</span><Icon name="arrow" /></button>
+              {components?.colima.status !== 'installed' &&
+                <button className="text-button guide-button" type="button" onClick={() => void desktop.openInstallGuide()}><span>{t('installGuide')}</span><Icon name="arrow" /></button>}
             </div>
             <div className="sidebar-version">COLIMA DESKTOP <span>{__ABOUT_INFO__.version}</span></div>
+            <button id="open-about" className="button button-primary sidebar-about" type="button" aria-haspopup="dialog" onClick={() => setAboutOpen(true)}>{t('menuAbout')}</button>
           </div>
         </aside>
 
         <main className="main-content" ref={contentRef}>
           <div className="content-wrap">
-            <div id="notice" className="notice" role="status" hidden={!notice}>{notice ? t(notice.key, notice.parameters) : ''}</div>
+            <div className="main-notice-slot" role="status">
+              <div id="notice" className="notice" hidden={!notice}>{notice ? t(notice.key, notice.parameters) : ''}</div>
+            </div>
             <div id="error" className="notice notice-error" role="alert" hidden={errors.length === 0}>
               <span id="error-text">{errors.map((error) => t(error.key, error.parameters)).join(' ')}</span>
               <button className="text-button guide-button" type="button" onClick={() => void desktop.openInstallGuide()}><span>{t('viewInstallGuide')}</span><Icon name="external" /></button>
@@ -338,11 +359,12 @@ export function App() {
             </div>
             {page === 'images' && <Images key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={dockerAvailable}
               loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected}
-              busy={busy} onScopeLock={setScopeLocked} runImage={desktop.runImage} onContainerChanged={desktop.refresh} hubAccount={hubAccount}
+              busy={busy} onScopeLock={setScopeLocked} runImage={desktop.runImage} pushImage={desktop.pushImage} onContainerChanged={desktop.refresh} hubAccount={hubAccount}
               onHubSignIn={() => setHubOpen(true)} pullHubImage={desktop.pullHubImage} pullPublicHubImage={desktop.pullPublicHubImage} />}
             {volumesVisited && <div hidden={page !== 'volumes'}><Volumes key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={dockerAvailable}
               visible={page === 'volumes'} loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} busy={busy} onScopeLock={setScopeLocked} /></div>}
-            {page === 'builds' && <Builds t={t} locale={locale} bridge={window.desktop} />}
+            {page === 'builds' && <Builds key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} profile={desktop.activeProfile} visible={!settingsOpen}
+              dockerAvailable={dockerAvailable} architecture={buildArchitecture} />}
           </div>
         </main>
       </div>
@@ -395,7 +417,7 @@ export function App() {
           </>}
         </div>
       </div>}
-      {aboutOpen && !blocked && <AboutDialog t={t} onClose={() => setAboutOpen(false)} />}
+      {aboutOpen && !blocked && <AboutDialog t={t} onOpenRepository={() => void desktop.openProjectRepository()} onClose={() => setAboutOpen(false)} />}
       {hubOpen && !blocked && <HubAccount t={t} bridge={window.desktop} account={hubAccount} accountError={hubAccountError}
         onAccount={(account) => { hubAccountRevision.current++; setHubAccount(account); setHubAccountError(null); }} onClose={() => setHubOpen(false)} />}
       {blocked && <OperationOverlay operation={desktop.operation ?? { message: { key: 'operationInProgress', parameters: {} } }} locale={locale} t={t} />}

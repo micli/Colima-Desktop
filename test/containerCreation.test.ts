@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { containerCreateCommand, ContainerCreationError, validateContainerCreate, validateContainerEnvironment, validateHubQuery } from '../src/containerCreation';
 import { ContainerStartError, createDockerService, validatePortBindings } from '../src/main/services/dockerService';
-import type { ContainerCreateRequest, ContainerCreateStage, ContainerPullProgress } from '../src/types';
+import type { ContainerCreateRequest, ContainerCreateStage, ImageTransferProgress } from '../src/types';
 
 const imageId = `sha256:${'a'.repeat(64)}`;
 const createdId = 'c'.repeat(64);
@@ -185,7 +185,7 @@ test('searches Docker Hub and creates containers from local or pulled images', a
   });
   assert.ok(!requests.some((entry) => entry.url.pathname.endsWith('/images/create')));
 
-  const publicProgress: ContainerPullProgress[] = [];
+  const publicProgress: ImageTransferProgress[] = [];
   const beforePublicCreate = requests.filter((entry) => entry.url.pathname.endsWith('/containers/create')).length;
   await docker.pullPublicHubImage('nginx', 'custom', (detail) => publicProgress.push(detail));
   const publicPull = requests.filter((entry) => entry.url.pathname.endsWith('/images/create')).at(-1);
@@ -208,7 +208,7 @@ test('searches Docker Hub and creates containers from local or pulled images', a
 
   const remote: ContainerCreateRequest = { ...request(), image: { source: 'hub', repository: 'library/nginx', tag: '1.25' }, start: true };
   const remoteStages: ContainerCreateStage[] = [];
-  const pullProgress: ContainerPullProgress[] = [];
+  const pullProgress: ImageTransferProgress[] = [];
   assert.deepEqual(await docker.createContainer(remote, (stage, detail) => {
     remoteStages.push(stage);
     if (detail) pullProgress.push(detail);

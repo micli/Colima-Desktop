@@ -40,7 +40,9 @@ The main process stores the selected instance name and Docker Socket. Switching 
 
 Docker management requires the selected instance to use the Docker runtime and have an accessible Socket.
 Switching instances in the app does not change the host Docker context, although starting an instance with Colima may change it.
-Build records and builders come from Docker Buildx's current builder and are not necessarily associated with the selected instance.
+Build operations and history use an explicit Buildx builder connected to the selected instance's Docker socket.
+Named Docker-context builders use `--context`; the `default` builder and `docker-container` builders use the selected local socket directly.
+The app stores builder preferences per instance and does not modify the Buildx command-line default.
 The tray displays and controls the default instance.
 
 ## Security boundaries

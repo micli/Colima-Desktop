@@ -43,6 +43,8 @@ export type ColimaInstallStage = 'checking' | 'dependencies' | 'colima' | 'build
 export interface ColimaInstallProgress {
   stage: ColimaInstallStage;
   detail?: string;
+  current?: number;
+  total?: number;
 }
 
 export interface ContainerSummary {
@@ -171,7 +173,7 @@ export interface ContainerCreateRequest {
 }
 
 export type ContainerCreateStage = 'pulling' | 'creating' | 'starting';
-export interface ContainerPullProgress {
+export interface ImageTransferProgress {
   status: string;
   layer?: string;
   current?: number;
@@ -212,6 +214,7 @@ export interface VolumeSnapshot {
 export interface BuildRecord {
   id: string;
   name: string;
+  imageReferences: string[];
   status: string;
   createdAt: string;
   duration: string;
@@ -225,10 +228,39 @@ export interface BuildBuilder {
   selected: boolean;
 }
 
-export interface BuildHistorySnapshot {
-  builds: BuildRecord[];
+export interface BuildBuilderSelection {
   builders: BuildBuilder[];
-  selectedBuilder: string;
+  selectedBuilder: string | null;
+  preferredBuilder: string | null;
+}
+
+export interface BuildHistorySnapshot extends BuildBuilderSelection {
+  builds: BuildRecord[];
+  historyError?: LocalizedMessage;
+  imageDetailsError?: string;
+}
+
+export type BuildArchitecture = 'amd64' | 'arm64';
+export type BuildMode = 'check' | 'build';
+export type BuildOutcome = 'completed' | 'canceled';
+export const buildLogLimit = 128 * 1024;
+
+export interface BuildSource {
+  dockerfile: string;
+  context: string;
+}
+
+export interface BuildArgument {
+  name: string;
+  value: string;
+}
+
+export interface BuildOptions {
+  builder: string;
+  architecture: BuildArchitecture;
+  image: string;
+  tag: string;
+  buildArgs: BuildArgument[];
 }
 
 export type DesktopTheme = 'system' | 'light' | 'dark';
@@ -320,25 +352,32 @@ export interface DesktopBridge {
   listMyHubRepositories(query: string, page: number): Promise<ColimaResult<HubRepositoryPage>>;
   listMyHubTags(repository: string, page: number): Promise<ColimaResult<HubTagPage>>;
   pullMyHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
-  onHubPullProgress(listener: (progress: ContainerPullProgress) => void): () => void;
+  onHubPullProgress(listener: (progress: ImageTransferProgress) => void): () => void;
   pullPublicHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
-  onPublicHubPullProgress(listener: (progress: ContainerPullProgress) => void): () => void;
+  onPublicHubPullProgress(listener: (progress: ImageTransferProgress) => void): () => void;
   createContainer(options: ContainerCreateRequest): Promise<ColimaResult<ContainerCreateResult>>;
-  onContainerCreateProgress(listener: (stage: ContainerCreateStage, detail?: ContainerPullProgress) => void): () => void;
+  onContainerCreateProgress(listener: (stage: ContainerCreateStage, detail?: ImageTransferProgress) => void): () => void;
   listImages(): Promise<ColimaResult<ImageSummary[]>>;
   inspectImage(id: string): Promise<ColimaResult<ContainerImage>>;
   imageHistory(id: string): Promise<ColimaResult<ImageHistoryEntry[]>>;
   runImage(id: string, name: string): Promise<ColimaResult<void>>;
+  tagImage(id: string, reference: string): Promise<ColimaResult<void>>;
+  pushImage(target: ImageTarget): Promise<ColimaResult<void>>;
+  onImagePushProgress(listener: (progress: ImageTransferProgress) => void): () => void;
   removeImage(target: ImageTarget): Promise<ColimaResult<void>>;
   listVolumes(): Promise<ColimaResult<VolumeSnapshot>>;
   volumeSizes(): Promise<ColimaResult<Record<string, number | null>>>;
   cloneVolume(source: string, destination: string): Promise<ColimaResult<void>>;
   removeVolume(name: string): Promise<ColimaResult<void>>;
   listBuildHistory(): Promise<ColimaResult<BuildHistorySnapshot>>;
-  removeBuilds(ids: string[]): Promise<ColimaResult<void>>;
-  importBuild(): Promise<ColimaResult<boolean>>;
-  useBuildBuilder(name: string): Promise<ColimaResult<void>>;
-  listBuilders(): Promise<ColimaResult<BuildBuilder[]>>;
+  checkBuildEngine(): Promise<ColimaResult<void>>;
+  removeBuilds(builder: string, ids: string[]): Promise<ColimaResult<void>>;
+  chooseDockerfile(): Promise<ColimaResult<BuildSource | null>>;
+  runDockerfile(mode: BuildMode, options: BuildOptions): Promise<ColimaResult<BuildOutcome>>;
+  cancelDockerfile(): Promise<ColimaResult<void>>;
+  onBuildOutput(listener: (text: string) => void): () => void;
+  setBuildBuilder(name: string | null): Promise<ColimaResult<void>>;
+  listBuilders(): Promise<ColimaResult<BuildBuilderSelection>>;
   getColimaSettings(): Promise<ColimaResult<ColimaSettings | null>>;
   saveColimaSettings(revision: number, changes: ColimaSettingsChanges): Promise<ColimaResult<ColimaSettings>>;
   getLoginAtStartup(): Promise<ColimaResult<boolean | null>>;
@@ -351,6 +390,7 @@ export interface DesktopBridge {
   onOpenAbout(listener: () => void): () => void;
   onColimaChanged(listener: () => void): () => void;
   openInstallGuide(): Promise<void>;
+  openProjectRepository(): Promise<void>;
   openColimaGuide(guide: ColimaGuide): Promise<void>;
   openDockerEngineDocs(): Promise<void>;
   startTerminal(id: number, target: TerminalTarget, size: TerminalSize): Promise<ColimaResult<void>>;

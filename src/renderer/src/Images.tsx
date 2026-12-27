@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
-import type { ColimaResult, ContainerImage, DesktopBridge, ImageHistoryEntry, ImageSummary, LocalizedMessage } from '../../types';
+import type { ColimaResult, ContainerImage, DesktopBridge, ImageHistoryEntry, ImageSummary, ImageTarget, LocalizedMessage } from '../../types';
+import { taggedImageReference } from '../../imageReferences';
 import { formatBytes, relativeTime } from './format';
 import { filterImages, imageKey, imageName, imageTotals } from './imageUtils';
 import type { ImageFilter } from './imageUtils';
@@ -13,8 +14,7 @@ import { PullImage } from './PullImage';
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
 type Column = 'tag' | 'id' | 'created' | 'size';
 type Dialog =
-  | { kind: 'run'; image: ImageSummary }
-  | { kind: 'delete'; image: ImageSummary }
+  | { kind: 'run' | 'delete' | 'tag' | 'push'; image: ImageSummary }
   | { kind: 'details'; image: ImageSummary; details: ContainerImage | null; history: ImageHistoryEntry[] | null; historyError: LocalizedMessage | null };
 
 const columns: { id: Column; label: TranslationKey }[] = [
@@ -34,6 +34,7 @@ interface Props {
   busy: boolean;
   onScopeLock(locked: boolean): void;
   runImage(id: string, name: string): Promise<ColimaResult<void>>;
+  pushImage(target: ImageTarget): Promise<ColimaResult<void>>;
   onContainerChanged(): void;
   hubAccount: string | null;
   onHubSignIn(): void;
@@ -41,7 +42,7 @@ interface Props {
   pullPublicHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
 }
 
-export function Images({ t, locale, bridge, available, loading, stopped, busy, onScopeLock, runImage: runSelectedImage, onContainerChanged, hubAccount, onHubSignIn, pullHubImage, pullPublicHubImage }: Props) {
+export function Images({ t, locale, bridge, available, loading, stopped, busy, onScopeLock, runImage: runSelectedImage, pushImage, onContainerChanged, hubAccount, onHubSignIn, pullHubImage, pullPublicHubImage }: Props) {
   const columnPicker = useDismissableDetails();
   const [images, setImages] = useState<ImageSummary[] | null>(null);
   const [loadingImages, setLoadingImages] = useState(false);
@@ -57,6 +58,7 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [pullOpen, setPullOpen] = useState(false);
   const [containerName, setContainerName] = useState('');
+  const [newTag, setNewTag] = useState('');
   const mounted = useRef(false);
   const active = useRef(false);
   const request = useRef(0);
@@ -121,6 +123,8 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
   const filtered = filterImages(all, query, filter);
   const totals = imageTotals(all);
   const disabled = busy || working || loadingImages || !available;
+  const tagDestination = dialog?.kind === 'tag' ? taggedImageReference(newTag.trim()) : null;
+  const pushDestination = dialog?.kind === 'push' ? taggedImageReference(dialog.image.reference) : null;
 
   function closeDialog() {
     detailsRequest.current++;
@@ -137,6 +141,7 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
     returnFocus.current = target;
     setActionError(null);
     setContainerName('');
+    if (next.kind === 'tag') setNewTag('');
     setDialog(next);
   }
 
@@ -215,6 +220,33 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
     }
   }
 
+  async function changeTag(kind: 'tag' | 'push', image: ImageSummary, destination: string) {
+    if (workingRef.current || busy) return;
+    workingRef.current = true;
+    if (kind === 'tag') onScopeLock(true);
+    request.current++;
+    setWorking(true);
+    setActionError(null);
+    setNotice(null);
+    closeDialog();
+    try {
+      if (kind === 'push') {
+        unwrap(await pushImage({ id: image.id, reference: image.reference }));
+      } else {
+        if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
+        unwrap(await bridge.tagImage(image.id, destination));
+      }
+      if (active.current) setNotice({ key: kind === 'tag' ? 'imageTagComplete' : 'imagePushComplete', parameters: { image: destination } });
+    } catch (error) {
+      if (active.current) setActionError(localizedError(error));
+    } finally {
+      if (active.current) await refresh();
+      workingRef.current = false;
+      if (mounted.current) setWorking(false);
+      if (kind === 'tag') onScopeLock(false);
+    }
+  }
+
   const imageLabel = (image: ImageSummary) => image.reference ?? image.id.slice(7, 19);
   return <section id="images" className="instances-section">
     <div className="section-heading">
@@ -273,6 +305,7 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
         {filtered.map((image) => {
           const parts = imageName(image.reference);
           const label = imageLabel(image);
+          const canPush = taggedImageReference(image.reference) !== null;
           return <tr key={imageKey(image)}>
             <td className="instance-name"><span className={`status-dot image-status${image.inUse ? ' running' : ''}`} role="img" aria-label={t(image.inUse ? 'imageInUse' : 'imageUnused')} />{parts.name ?? t('imageUntagged')}</td>
             {visibleColumns.includes('tag') && <td>{parts.tag ?? t('imageUntagged')}</td>}
@@ -284,6 +317,11 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
                 onClick={(event) => openDialog({ kind: 'run', image }, event.currentTarget)}><Icon name="play" /></button>
               <button className="row-action" type="button" disabled={disabled} aria-label={t('actionLabel', { action: t('imageDetails'), name: label })}
                 onClick={(event) => void showDetails(image, event.currentTarget)}>{t('imageDetails')}</button>
+              <button className="row-action image-action" type="button" disabled={disabled} aria-label={t('actionLabel', { action: t('tagImage'), name: label })} title={t('tagImage')}
+                onClick={(event) => openDialog({ kind: 'tag', image }, event.currentTarget)}><Icon name="tag" /></button>
+              <button className="row-action image-action" type="button" disabled={disabled || !canPush} aria-label={t('actionLabel', { action: t('pushImage'), name: label })}
+                title={t(canPush ? 'pushImage' : 'imagePushNeedsTag')}
+                onClick={(event) => openDialog({ kind: 'push', image }, event.currentTarget)}><Icon name="upload" /></button>
               <button className="row-action danger image-action" type="button" disabled={disabled} aria-label={t('actionLabel', { action: t('deleteImage'), name: label })} title={t('deleteImage')}
                 onClick={(event) => openDialog({ kind: 'delete', image }, event.currentTarget)}><Icon name="trash" /></button>
             </div></td>
@@ -309,6 +347,29 @@ export function Images({ t, locale, bridge, available, loading, stopped, busy, o
           <ul><li>{imageLabel(dialog.image)}</li></ul>
           <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('cancel')}</button>
             <button type="button" className="button button-danger" disabled={busy} onClick={() => void deleteImage(dialog.image)}>{t('deleteImage')}</button></div>
+        </>}
+        {dialog.kind === 'tag' && <form onSubmit={(event) => {
+          event.preventDefault();
+          if (tagDestination) void changeTag('tag', dialog.image, tagDestination.reference);
+        }}>
+          <h2 id="image-dialog-title">{t('tagImage')}: {imageLabel(dialog.image)}</h2>
+          <p>{t('imageTagDescription')}</p>
+          <label className="image-form-label">{t('imageTagDestination')}
+            <input id="image-tag-destination" autoFocus required value={newTag} maxLength={512} placeholder="registry.example.com/team/app:v2"
+              aria-invalid={!!newTag.trim() && !tagDestination} onChange={(event) => setNewTag(event.currentTarget.value)} />
+          </label>
+          {newTag.trim() && !tagDestination && <p className="create-error" role="status">{t('invalidImageReference')}</p>}
+          <div className="dialog-actions"><button type="button" className="button" onClick={closeDialog}>{t('cancel')}</button>
+            <button id="image-tag-submit" type="submit" className="button button-primary" disabled={busy || !tagDestination}>{t('tagImage')}</button></div>
+        </form>}
+        {dialog.kind === 'push' && pushDestination && <>
+          <h2 id="image-dialog-title">{t('pushImage')}</h2>
+          <p>{t('imagePushDescription')}</p>
+          <p className="font-mono">{pushDestination.reference}</p>
+          <p>{t(pushDestination.dockerHub && hubAccount ? 'imagePushHubAuth' : 'imagePushCliAuth', { account: hubAccount ?? '' })}</p>
+          <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('cancel')}</button>
+            <button id="image-push-submit" type="button" className="button button-primary" disabled={busy}
+              onClick={() => void changeTag('push', dialog.image, pushDestination.reference)}>{t('pushImage')}</button></div>
         </>}
         {dialog.kind === 'details' && <>
           <h2 id="image-dialog-title">{t('imageDetails')}: {imageLabel(dialog.image)}</h2>

@@ -299,7 +299,7 @@ async function assertInstallButtonTextFits(window: Awaited<ReturnType<typeof con
   for (const label of labels) assert.ok(label.fits, `installation button text should fit: ${label.text}`);
 }
 
-test('Electron signs in to Docker Hub, browses and pulls a private image, and signs out', {
+test('Electron signs in to Docker Hub, pulls and tags images, pushes tags, and signs out', {
   skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
   timeout: 60_000
 }, async (t) => {
@@ -311,10 +311,17 @@ test('Electron signs in to Docker Hub, browses and pulls a private image, and si
   fs.copyFileSync(path.join(root, 'test/fixtures/docker-login.cjs'), path.join(bin, 'docker'));
   fs.chmodSync(path.join(bin, 'docker'), 0o700);
   const browserLog = path.join(directory, 'browser-url');
+  const cliPushLog = path.join(directory, 'cli-push');
+  const imageId = `sha256:${'a'.repeat(64)}`;
+  const customTag = 'registry.example.com/team/app:v2';
+  const tags = ['alice/private-app:latest'];
   let pulled = false;
   let registryAuth: unknown;
+  let pushAuth: unknown;
+  const pendingPush: { response: http.ServerResponse | null } = { response: null };
   const server = http.createServer((request, response) => {
     const url = new URL(request.url ?? '', 'http://localhost');
+    const pathname = decodeURIComponent(url.pathname);
     response.setHeader('Content-Type', 'application/json');
     if (url.pathname.endsWith('/images/create')) {
       registryAuth = JSON.parse(Buffer.from(String(request.headers['x-registry-auth']), 'base64url').toString());
@@ -322,10 +329,23 @@ test('Electron signs in to Docker Hub, browses and pulls a private image, and si
       assert.equal(url.searchParams.get('tag'), 'latest');
       pulled = true;
       response.end('{"status":"Downloaded"}\n');
+    } else if (request.method === 'POST' && pathname === `/images/${imageId}/tag`) {
+      assert.equal(url.searchParams.get('repo'), 'registry.example.com/team/app');
+      assert.equal(url.searchParams.get('tag'), 'v2');
+      tags.push(customTag);
+      response.writeHead(201).end();
+    } else if (request.method === 'POST' && pathname === '/images/docker.io/alice/private-app/push') {
+      pushAuth = JSON.parse(Buffer.from(String(request.headers['x-registry-auth']), 'base64url').toString());
+      assert.equal(url.searchParams.get('tag'), 'latest');
+      response.write('{"status":"Pushing","id":"push-layer","progressDetail":{"current":25,"total":100}}\n');
+      pendingPush.response = response;
     } else if (url.pathname.endsWith('/images/json')) {
       response.end(JSON.stringify(pulled ? [{
-        Id: `sha256:${'a'.repeat(64)}`, RepoTags: ['alice/private-app:latest'], Created: 1700000000, Size: 1024
+        Id: imageId, RepoTags: tags, Created: 1700000000, Size: 1024
       }] : []));
+    } else if (pathname.startsWith('/images/') && pathname.endsWith('/json') &&
+        tags.includes(pathname.slice('/images/'.length, -'/json'.length).replace(/^docker\.io\//, ''))) {
+      response.end(JSON.stringify({ Id: imageId }));
     } else if (url.pathname.endsWith('/containers/json')) {
       response.end('[]');
     } else if (url.pathname.endsWith('/info')) {
@@ -344,6 +364,8 @@ test('Electron signs in to Docker Hub, browses and pulls a private image, and si
     ...process.env, HOME: directory, COLIMA_TEST_DISABLE_SINGLE_INSTANCE: '1',
     PATH: `${bin}${path.delimiter}${path.join(root, 'test', 'fixtures')}${path.delimiter}${process.env.PATH}`,
     FAKE_HUB_BROWSER_LOG: browserLog,
+    FAKE_IMAGE_PUSH_LOG: cliPushLog,
+    DOCKER_CONTEXT: 'fixture-remote',
     FAKE_COLIMA_LIST: '{"name":"default","status":"Running","cpus":2}\n',
     FAKE_COLIMA_LOG: path.join(directory, 'commands.log')
   };
@@ -355,6 +377,7 @@ test('Electron signs in to Docker Hub, browses and pulls a private image, and si
   child.stdout.on('data', (data: Buffer) => { output += data.toString(); });
   child.stderr.on('data', (data: Buffer) => { output += data.toString(); });
   t.after(async () => {
+    pendingPush.response?.end();
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     await waitForExit(child);
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -410,6 +433,37 @@ test('Electron signs in to Docker Hub, browses and pulls a private image, and si
   assert.deepEqual(registryAuth, { username: 'alice', password: 'fixture-token', serveraddress: 'https://index.docker.io/v1/' });
   await window.evaluate("document.querySelector('#local-images-tab').click()");
   await waitFor(async () => (await window.evaluate<string>("document.querySelector('#image-rows')?.textContent || ''")).includes('private-app'), 'refreshed local images');
+  await window.evaluate(`document.querySelector('[aria-label="Tag image alice/private-app:latest"]').click()`);
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#image-tag-submit').disabled"), true);
+  await window.evaluate(`(() => {
+    const input = document.querySelector('#image-tag-destination');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(customTag)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#image-tag-submit').click();
+  })()`);
+  await waitFor(() => window.evaluate<boolean>(`!!document.querySelector('[aria-label="Push image ${customTag}"]:not(:disabled)')`), 'the new local tag');
+  assert.equal(await window.evaluate<boolean>(`!!document.querySelector('[aria-label="Push image alice/private-app:latest"]')`), true);
+  await window.evaluate(`document.querySelector('[aria-label="Push image alice/private-app:latest"]').click()`);
+  assert.match(await window.evaluate<string>("document.querySelector('#image-dialog-title').parentElement.textContent"), /docker\.io\/alice\/private-app:latest.*Push as alice/);
+  assert.equal(pushAuth, undefined, 'opening the confirmation does not push');
+  await window.evaluate("document.querySelector('#image-push-submit').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.operation-bar')?.value === 25"), 'live push bytes');
+  assert.match(await window.evaluate<string>("document.querySelector('.operation-output').value"), /push-layer: Pushing/);
+  assert.deepEqual(pushAuth, registryAuth);
+  assert.equal((await window.evaluate<{ error: { key: string } }>("window.desktop.selectProfile('default')")).error.key, 'errorBusy');
+  assert.ok(pendingPush.response);
+  pendingPush.response.end('{"status":"Pushed","id":"push-layer"}\n');
+  pendingPush.response = null;
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#local-images-panel [role=status]')?.textContent.includes('Pushed docker.io/alice/private-app:latest')"), 'Hub push completion');
+
+  await waitFor(() => window.evaluate<boolean>(`!!document.querySelector('[aria-label="Push image ${customTag}"]:not(:disabled)')`), 'private registry push button');
+  await window.evaluate(`document.querySelector('[aria-label="Push image ${customTag}"]').click()`);
+  assert.match(await window.evaluate<string>("document.querySelector('#image-dialog-title').parentElement.textContent"), /registry\.example\.com\/team\/app:v2.*local Docker/);
+  await window.evaluate("document.querySelector('#image-push-submit').click()");
+  await waitFor(() => window.evaluate<boolean>(`document.querySelector('#local-images-panel [role=status]')?.textContent.includes('Pushed ${customTag}')`), 'private registry push completion');
+  assert.deepEqual(JSON.parse(fs.readFileSync(cliPushLog, 'utf8')),
+    ['--host', `unix://${path.join(socketDirectory, 'docker.sock')}`, 'image', 'push', '--', customTag]);
+
   await window.evaluate("document.querySelector('#open-hub-account').click()");
   await waitFor(() => window.evaluate<boolean>("!!document.querySelector('.hub-account-dialog')"), 'hub account dialog');
   assert.match(await window.evaluate<string>("document.querySelector('.hub-account-dialog').textContent"), /Signed in as alice/);
@@ -682,7 +736,7 @@ test('Electron terminal keeps interactive sessions separate and targets the Coli
   await waitFor(() => window.evaluate<boolean>("document.querySelector('#terminal-panel')?.hidden"), 'a collapsed terminal panel after reload');
 });
 
-test('Electron keeps the operation dialog size fixed as progress changes', {
+test('Electron fills the operation dialog with a scrolling log and bottom-aligned timer', {
   skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
   timeout: 30_000
 }, async (t) => {
@@ -700,7 +754,7 @@ test('Electron keeps the operation dialog size fixed as progress changes', {
       FAKE_COLIMA_ERROR: '',
       FAKE_COLIMA_ACTION_ERROR_FILE: '',
       FAKE_COLIMA_LIST: '{"name":"default","status":"Stopped"}\n',
-      FAKE_COLIMA_PROGRESS: 'Starting virtual machine',
+      FAKE_COLIMA_PROGRESS: [...Array.from({ length: 40 }, (_, index) => `Preparing virtual machine: ${index + 1}`), 'Starting virtual machine'].join('\n'),
       FAKE_COLIMA_DELAY: '3000'
     },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -717,38 +771,34 @@ test('Electron keeps the operation dialog size fixed as progress changes', {
   t.after(() => window.socket.close());
   await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#start-default:not(:disabled)')"), 'start action');
   await window.evaluate("document.querySelector('#start-default').click()");
-  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-dialog')?.textContent || ''")).includes('Starting virtual machine'), 'Colima operation progress');
-  const layout = await window.evaluate<{
-    empty: number[]; short: number[]; long: number[]; scrollable: boolean; elapsedVisible: boolean;
-  }>(`(() => {
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-output')?.value || ''")).includes('Starting virtual machine'), 'Colima operation progress');
+  const layout = await window.evaluate<{ rightGap: number; leftGap: number; bottomGap: number; scrollable: boolean; atLatest: boolean }>(`(() => {
     const dialog = document.querySelector('.operation-dialog');
-    const detail = dialog.querySelector('.operation-detail');
-    const title = dialog.querySelector('#operation-title');
+    const log = dialog.querySelector('.operation-output');
     const elapsed = dialog.querySelector('.operation-elapsed');
-    const originalDetail = detail.textContent, originalTitle = title.textContent;
-    const bounds = () => {
-      const rect = dialog.getBoundingClientRect();
-      return [rect.x, rect.y, rect.width, rect.height];
+    const dialogRect = dialog.getBoundingClientRect();
+    const logRect = log.getBoundingClientRect();
+    const elapsedRect = elapsed.getBoundingClientRect();
+    const style = getComputedStyle(dialog);
+    return {
+      rightGap: dialogRect.right - logRect.right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth),
+      leftGap: elapsedRect.left - logRect.left,
+      bottomGap: dialogRect.bottom - elapsedRect.bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth),
+      scrollable: log.scrollHeight > log.clientHeight,
+      atLatest: log.scrollHeight - log.clientHeight - log.scrollTop <= 1
     };
-    detail.hidden = true;
-    const empty = bounds();
-    detail.hidden = false;
-    detail.textContent = 'Starting';
-    const short = bounds();
-    title.textContent = 'Starting ' + 'profile'.repeat(30);
-    detail.textContent = 'Long progress message '.repeat(30);
-    const long = bounds();
-    dialog.scrollTop = dialog.scrollHeight;
-    const scrollable = dialog.scrollTop > 0;
-    const elapsedVisible = elapsed.getBoundingClientRect().bottom <= dialog.getBoundingClientRect().bottom;
-    detail.textContent = originalDetail;
-    title.textContent = originalTitle;
-    dialog.scrollTop = 0;
-    return { empty, short, long, scrollable, elapsedVisible };
   })()`);
-  assert.deepEqual(layout.short, layout.empty);
-  assert.deepEqual(layout.long, layout.empty);
-  assert.equal(layout.scrollable && layout.elapsedVisible, true, 'long progress messages must remain scrollable');
+  assert.ok(Math.abs(layout.rightGap) <= 1, `log should fill the available width: ${layout.rightGap}px gap`);
+  assert.ok(Math.abs(layout.leftGap) <= 1, `timer should align with the log's left edge: ${layout.leftGap}px gap`);
+  assert.ok(Math.abs(layout.bottomGap) <= 1, `timer should sit at the bottom padding: ${layout.bottomGap}px gap`);
+  assert.equal(layout.scrollable && layout.atLatest, true, 'overflowing progress should scroll to its last line');
+  assert.match(await window.evaluate<string>("document.querySelector('.operation-output').value"), /Preparing virtual machine: 40\nStarting virtual machine$/);
+  assert.equal(await window.evaluate<boolean>("document.querySelector('.operation-output').readOnly"), true);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('.operation-bar')"), false);
+  await window.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  assert.equal(await window.evaluate<boolean>("document.activeElement === document.querySelector('.operation-output')"), true);
+  await window.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  assert.equal(await window.evaluate<boolean>("document.activeElement === document.querySelector('.operation-dialog')"), true);
   await waitFor(() => window.evaluate<boolean>("!document.querySelector('.operation-dialog')"), 'operation completion');
 });
 
@@ -936,10 +986,12 @@ exit 1
   await waitFor(() => first.evaluate<boolean>("!!document.querySelector('#install-colima')"), 'installation button after Buildx removal');
 
   await first.evaluate("document.querySelector('#start-default').focus(); document.querySelector('#start-default').click()");
-  await waitFor(async () => (await first.evaluate<string>("document.querySelector('.operation-dialog')?.textContent || ''")).includes('Starting virtual machine'), 'Colima operation progress');
+  await waitFor(async () => (await first.evaluate<string>("document.querySelector('.operation-output')?.value || ''")).includes('Starting virtual machine'), 'Colima operation progress');
   assert.equal(await first.evaluate<boolean>("document.querySelector('.app-content').inert"), true);
   assert.equal(await first.evaluate<boolean>("document.activeElement === document.querySelector('.operation-dialog')"), true);
-  assert.equal(await first.evaluate<boolean>("document.querySelector('.operation-bar').hasAttribute('value')"), false);
+  assert.equal(await first.evaluate<boolean>("!!document.querySelector('.operation-bar')"), false);
+  await first.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  assert.equal(await first.evaluate<boolean>("document.activeElement === document.querySelector('.operation-output')"), true);
   await first.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await first.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   assert.equal(await first.evaluate<boolean>("document.activeElement === document.querySelector('.operation-dialog')"), true);
@@ -1453,7 +1505,7 @@ test('Electron waits for all running Colima instances when quitting', {
     if (!fs.existsSync(log)) return false;
     return fs.readFileSync(log, 'utf8').includes('"stop"');
   }, 'stop commands');
-  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-detail')?.textContent || ''")).includes('stopping'), 'quit stop progress');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-output')?.value || ''")).includes('stopping'), 'quit stop progress');
   assert.equal(child.exitCode, null, 'application must wait for stop commands');
   await waitFor(() => fs.existsSync(errorLog), 'shutdown failure');
   assert.match(fs.readFileSync(errorLog, 'utf8'), /fixture stop failure/);
@@ -2359,6 +2411,25 @@ test('Electron searches, pulls, and manages images and displays build history', 
   assert.equal(containerCreates, 0);
   const pullResponse = pendingPull.response;
   assert.ok(pullResponse);
+  pullResponse.write(Array.from({ length: 32 }, (_, index) =>
+    JSON.stringify({ status: `Waiting ${index + 1}`, id: 'fixture-layer' }) + '\n').join(''));
+  await waitFor(() => window.evaluate<boolean>(`(() => {
+    const log = document.querySelector('.operation-output');
+    return log.value.endsWith('Waiting 32') && log.scrollHeight > log.clientHeight &&
+      log.scrollHeight - log.clientHeight - log.scrollTop <= 1;
+  })()`), 'the latest message in an overflowing progress log');
+  await window.evaluate(`new Promise(resolve => {
+    const log = document.querySelector('.operation-output');
+    log.addEventListener('scroll', () => resolve(), { once: true });
+    log.scrollTop = 0;
+  })`);
+  pullResponse.write('{"status":"Verifying","id":"fixture-layer"}\n');
+  await waitFor(() => window.evaluate<boolean>(`(() => {
+    const log = document.querySelector('.operation-output');
+    return log.value.endsWith('Verifying') && log.scrollHeight - log.clientHeight - log.scrollTop <= 1;
+  })()`), 'the log to follow new progress after scrolling back', 3000);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('.operation-bar')"), false);
+  assert.match(await window.evaluate<string>("document.querySelector('.operation-output').value"), /Waiting 32\nfixture-layer: Verifying$/);
   pullResponse.end('{"status":"Downloaded"}\n');
   pendingPull.response = null;
   await waitFor(() => window.evaluate<boolean>("!document.querySelector('#pull-image-title')"), 'completed public pull');
@@ -3476,6 +3547,310 @@ test('Electron manages volumes and preserves clone results across navigation', {
   await window.evaluate("document.querySelector('#refresh-volumes').click()");
   await waitFor(async () => (await window.evaluate<string>("document.querySelector('#volume-rows').textContent")).includes('No volumes'), 'empty named volumes');
   assert.match(await window.evaluate<string>("document.querySelector('#bind-mount-rows').textContent"), /\/host\/downloads.*worker/);
+});
+
+test('Electron builds from a Dockerfile, streams output, and shows image names and tags in history', {
+  skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
+  timeout: 60_000
+}, async (t) => {
+  const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-build-'));
+  const context = path.join(directory, 'source directory');
+  const dockerfile = path.join(context, 'Web Dockerfile');
+  const profile = path.join(directory, '.colima', 'default');
+  const socket = path.join(profile, 'docker.sock');
+  const built = path.join(directory, 'built');
+  const finish = path.join(directory, 'finish');
+  const profiles = path.join(directory, 'profiles.jsonl');
+  const brokenHistory = path.join(directory, 'broken-history');
+  const builderReady = path.join(directory, 'builder-ready');
+  let engineReachable = false;
+  let child: ChildProcess | undefined;
+  const daemon = http.createServer((request, response) => {
+    const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+    if (pathname === '/_ping') {
+      response.statusCode = engineReachable ? 200 : 503;
+      response.end(engineReachable ? 'OK' : '{"message":"fixture engine offline"}');
+      return;
+    }
+    const images = fs.existsSync(built) ? [{
+      Id: `sha256:${'a'.repeat(64)}`, RepoTags: ['demo/web:v1'], Created: 1700000000, Size: 100
+    }] : [];
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify(pathname.endsWith('/images/json') ? images :
+      pathname.endsWith('/info') ? { NCPU: 2, MemTotal: 1048576 } : []));
+  });
+  t.after(async () => {
+    fs.writeFileSync(finish, '');
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    if (child) await waitForExit(child);
+    if (daemon.listening) await new Promise<void>((resolve, reject) => daemon.close((error) => error ? reject(error) : resolve()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  fs.mkdirSync(context);
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, 'colima.yaml'), 'cpu: 2\nmemory: 2\ndisk: 100\nruntime: docker\n');
+  fs.writeFileSync(dockerfile, 'INVALID\n');
+  const setProfileStatus = (status: 'Stopped' | 'Running') =>
+    fs.writeFileSync(profiles, `${JSON.stringify({ name: 'default', status, runtime: 'docker', arch: 'aarch64', cpus: 2 })}\n`);
+  setProfileStatus('Stopped');
+  await new Promise<void>((resolve, reject) => {
+    daemon.once('error', reject);
+    daemon.listen(socket, resolve);
+  });
+  fs.writeFileSync(path.join(directory, 'docker'), `#!/usr/bin/env node
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const socket = ${JSON.stringify(socket)};
+const originalArgs = process.argv.slice(2);
+const args = ['--host', '--context'].includes(originalArgs[0]) ? originalArgs.slice(2) : originalArgs;
+if (args[1] !== 'version') {
+  const namedContext = args.includes('--builder') && args[args.indexOf('--builder') + 1] === 'colima';
+  assert.deepEqual(originalArgs.slice(0, 2), namedContext ? ['--context', 'colima'] : ['--host', 'unix://' + socket]);
+}
+const dockerfile = ${JSON.stringify(dockerfile)};
+const built = ${JSON.stringify(built)};
+if (args[0] === 'context') {
+  assert.equal(args[1], 'ls');
+  console.log(JSON.stringify({ Name: 'colima', DockerEndpoint: 'unix://' + socket }));
+  console.log(JSON.stringify({ Name: 'desktop-linux', DockerEndpoint: 'unix:///missing-desktop.sock' }));
+} else if (args[1] === 'version') {
+  console.log('github.com/docker/buildx v0.39.1');
+} else if (args[1] === 'ls') {
+  if (!fs.existsSync(${JSON.stringify(builderReady)})) {
+    console.error('fixture builder still starting');
+    process.exitCode = 1;
+  } else {
+    console.log([
+      { Name: 'colima', Current: false, Driver: 'docker' },
+      { Name: 'desktop-linux', Current: true, Driver: 'docker' },
+      { Name: 'local-cache', Driver: 'docker-container', Nodes: [{ Endpoint: 'colima' }] },
+      { Name: 'remote-cache', Driver: 'docker-container', Nodes: [{ Endpoint: 'ssh://remote' }] }
+    ].map(row => JSON.stringify(row)).join('\\n'));
+  }
+} else if (args[2] === 'inspect') {
+  assert.equal(args[1], 'history');
+  assert.equal(args.at(-1), 'demobuild');
+  console.log('application/vnd.oci.image.index.v1+json sha256:' + 'a'.repeat(64));
+} else if (args[1] === 'history') {
+  const builder = args.at(-1);
+  assert.ok(builder === 'colima' || builder === 'local-cache');
+  if (fs.existsSync(${JSON.stringify(brokenHistory)})) {
+    console.error('fixture history unavailable');
+    process.exitCode = 1;
+  } else if (fs.existsSync(built)) console.log(JSON.stringify({
+    ref: builder + '/node/demobuild', name: 'source directory', status: 'Completed',
+    created_at: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:00:01Z'
+  }));
+} else {
+  assert.deepEqual(args.slice(0, 4), ['buildx', 'build', '--builder', 'local-cache']);
+  assert.equal(args[args.indexOf('--file') + 1], dockerfile);
+  assert.equal(fs.realpathSync(process.cwd()), fs.realpathSync(${JSON.stringify(context)}));
+  assert.equal(args.at(-1), '.');
+  assert.equal(args.filter(arg => arg === '--build-arg').length, 1);
+  assert.equal(args[args.indexOf('--build-arg') + 1], 'PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple');
+  if (args.includes('--check')) {
+    assert.equal(args[args.indexOf('--platform') + 1], 'linux/arm64');
+    if (fs.readFileSync(dockerfile, 'utf8').startsWith('INVALID')) {
+      process.stderr.write('#1 Loading the build definition and resolving base image metadata\\n'.repeat(70));
+      console.error('Dockerfile:1: unknown instruction: INVALID');
+      process.exitCode = 1;
+    }
+  } else {
+    assert.equal(args[args.indexOf('--platform') + 1], 'linux/amd64');
+    assert.equal(args[args.indexOf('--tag') + 1], 'demo/web:v1');
+    assert.ok(args.includes('--load'));
+    console.error('#1 Building demo/web:v1');
+    const wait = setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(finish)})) {
+        clearInterval(wait);
+        fs.writeFileSync(built, '');
+      }
+    }, 50);
+  }
+}
+`, { mode: 0o755 });
+
+  child = spawn(require('electron') as string, [
+    path.join(root, 'test', 'fixtures', 'terminal-entry.cjs'),
+    `--user-data-dir=${path.join(directory, 'app')}`, '--remote-debugging-port=0'
+  ], {
+    cwd: root,
+    env: { ...process.env, HOME: directory, COLIMA_HOME: path.dirname(profile), FAKE_COLIMA_ERROR: '',
+      FAKE_COLIMA_LIST_FILE: profiles, TEST_DOCKERFILE: dockerfile,
+      PATH: [directory, path.join(root, 'test', 'fixtures'), process.env.PATH].join(path.delimiter) },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let output = '';
+  child.stdout?.on('data', (data: Buffer) => { output += data.toString(); });
+  child.stderr?.on('data', (data: Buffer) => { output += data.toString(); });
+  const window = await connectToWindow(child, () => output);
+  t.after(() => window.socket.close());
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#open-settings')"), 'app mounted');
+  await changeLanguage(window, 'en-US');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.topbar-status')?.textContent.includes('Stopped')"), 'stopped Colima instance');
+  await window.evaluate("document.querySelector('#nav-builds').click()");
+  const newBuild = '.build-heading-actions .button-primary:first-of-type';
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#builds [role=status]')?.textContent.includes('Start a Colima instance')"),
+    'stopped instance guidance');
+  assert.equal(await window.evaluate<boolean>(`document.querySelector(${JSON.stringify(newBuild)}).disabled`), true);
+  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#builds > [role=tablist]')"), false);
+  setProfileStatus('Running');
+  await window.evaluate("document.querySelector('.topbar-controls button').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#builds [role=alert]')?.textContent.includes('fixture engine offline')"),
+    'running instance with unreachable engine');
+  assert.equal(await window.evaluate<boolean>(`document.querySelector(${JSON.stringify(newBuild)}).disabled`), true);
+  engineReachable = true;
+  fs.writeFileSync(brokenHistory, '');
+  await waitFor(() => window.evaluate<boolean>(`(() => {
+    const alerts = [...document.querySelectorAll('#builds [role=alert]')].map(alert => alert.textContent);
+    return !alerts.some(text => text.includes('fixture engine offline')) &&
+      alerts.some(text => text.includes('fixture builder still starting'));
+  })()`), 'Docker is ready while Buildx is still starting');
+  fs.writeFileSync(builderReady, '');
+  await waitFor(() => window.evaluate<boolean>(`!document.querySelector(${JSON.stringify(newBuild)}).disabled &&
+    document.querySelector('#builds [role=alert]')?.textContent.includes('fixture history unavailable')`),
+  'Docker and Buildx enable New build after starting without manual refresh');
+  const refreshBuilds = async () => {
+    const selector = 'button[aria-label="Refresh build history"]:not(:disabled)';
+    await waitFor(() => window.evaluate<boolean>(`!!document.querySelector(${JSON.stringify(selector)})`), 'build history refresh enabled');
+    await window.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  };
+  fs.unlinkSync(brokenHistory);
+  await refreshBuilds();
+  await waitFor(() => window.evaluate<boolean>(`!document.querySelector(${JSON.stringify(newBuild)}).disabled &&
+    document.querySelector('.build-table tbody').textContent.includes('No builds recorded yet')`), 'empty history keeps New build enabled');
+  assert.equal(await window.evaluate<string>("document.querySelector('.build-selected-builder span').textContent"), 'colima');
+  assert.equal(await window.evaluate<number>("document.querySelectorAll('.build-heading-actions button').length"), 1);
+  await window.evaluate("document.querySelector('#open-settings').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#settings-nav-builders')"), 'advanced builder settings');
+  await window.evaluate("document.querySelector('#settings-nav-builders').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.build-builder-list')?.textContent.includes('local-cache')"), 'compatible builders');
+  assert.doesNotMatch(await window.evaluate<string>("document.querySelector('.build-builder-list').textContent"), /desktop-linux|remote-cache/);
+  await window.evaluate(`(() => {
+    const row = [...document.querySelectorAll('.build-builder-option')].find(item => item.querySelector('strong').textContent === 'local-cache');
+    row.querySelector('button').click();
+  })()`);
+  await waitFor(() => window.evaluate<boolean>(`[...document.querySelectorAll('.build-builder-option')].some(item =>
+    item.querySelector('strong').textContent === 'local-cache' && !item.querySelector('button'))`), 'app-only builder selection');
+  await window.evaluate("document.querySelector('#settings-close').click()");
+  await waitFor(() => window.evaluate<boolean>(`!document.querySelector(${JSON.stringify(newBuild)}).disabled &&
+    document.querySelector('.build-selected-builder span')?.textContent === 'local-cache'`), 'build page uses saved instance selection');
+  await window.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 680, deviceScaleFactor: 1, mobile: false });
+  await window.evaluate("document.querySelector('.build-heading-actions .button-primary').click()");
+  async function clickButton(text: string) {
+    const point = await window.evaluate<{ x: number; y: number } | null>(`(() => {
+      const button = [...document.querySelectorAll('.dockerfile-build-dialog button')]
+        .find(button => button.textContent === ${JSON.stringify(text)} && !button.matches(':disabled'));
+      if (!button?.getClientRects().length) return null;
+      const rect = button.getBoundingClientRect();
+      const x = rect.x + rect.width / 2;
+      const y = rect.y + rect.height / 2;
+      return document.elementFromPoint(x, y)?.closest('button') === button ? { x, y } : null;
+    })()`);
+    assert.ok(point, `${text} is visible and clickable`);
+    await window.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await window.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+  }
+  await clickButton('Choose Dockerfile');
+  await waitFor(() => window.evaluate<boolean>(`document.querySelector('[aria-label="Dockerfile"]')?.value === ${JSON.stringify(dockerfile)}`), 'Dockerfile path');
+  assert.equal(await window.evaluate<string>("document.querySelectorAll('.dockerfile-build-dialog input')[1].value"), context);
+  await waitFor(() => window.evaluate<boolean>(`[...document.querySelectorAll('.dockerfile-build-dialog button')].some(button =>
+    button.textContent === 'Check Dockerfile' && !button.disabled)`), 'Dockerfile checks available');
+  await window.evaluate(`document.querySelector('#dockerfile-build-tab-basic').dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+  assert.equal(await window.evaluate<string>("document.querySelector('.dockerfile-build-tabs [aria-selected=true]').textContent"), 'Build arguments');
+  await clickButton('Add build argument');
+  await clickButton('Add build argument');
+  await window.evaluate(`(() => {
+    const names = document.querySelectorAll('.dockerfile-build-argument-row input[id]');
+    const value = document.querySelector('.dockerfile-build-argument-row input:not([id])');
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    for (const [input, text] of [[names[0], 'PIP_INDEX_URL'], [names[1], 'PIP_INDEX_URL'], [value, 'https://pypi.tuna.tsinghua.edu.cn/simple']]) {
+      set.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  })()`);
+  await clickButton('Basic settings');
+  await clickButton('Check Dockerfile');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#dockerfile-build-panel-arguments:not([hidden]) [role=alert]')?.textContent.includes('unique argument names')"),
+    'invalid build arguments return to their tab');
+  await window.evaluate(`(() => {
+    const button = document.querySelector('.dockerfile-build-argument-row:last-of-type button');
+    if (!button?.getClientRects().length) throw new Error('Remove argument button is not visible');
+    button.click();
+  })()`);
+  await clickButton('Basic settings');
+  const dialogLayout = () => window.evaluate<{
+    footerBottom: number; footerVisible: boolean; bodyOverflow: number; logScrollable: boolean
+  }>(`(() => {
+    const dialog = document.querySelector('.dockerfile-build-dialog');
+    const footer = dialog.querySelector('.dialog-actions');
+    const body = dialog.querySelector('.dockerfile-build-body');
+    const log = dialog.querySelector('.dockerfile-build-log');
+    return {
+      footerBottom: footer.getBoundingClientRect().bottom,
+      footerVisible: [...footer.querySelectorAll('button')].every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight &&
+          document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('button') === button;
+      }),
+      bodyOverflow: body.scrollHeight - body.clientHeight,
+      logScrollable: log.scrollHeight > log.clientHeight
+    };
+  })()`);
+  const initialLayout = await dialogLayout();
+  await clickButton('Check Dockerfile');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.dockerfile-build-dialog [role=alert]')?.textContent.includes('unknown instruction')"), 'syntax error');
+  assert.deepEqual(await dialogLayout(), { ...initialLayout, footerVisible: true, bodyOverflow: 0, logScrollable: true });
+  await window.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 480, deviceScaleFactor: 1, mobile: false });
+  const shortLayout = await dialogLayout();
+  assert.equal(shortLayout.footerVisible, true);
+  assert.ok(shortLayout.bodyOverflow > 0);
+  await window.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 680, deviceScaleFactor: 1, mobile: false });
+  fs.writeFileSync(dockerfile, 'FROM scratch\n');
+  await clickButton('Check Dockerfile');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.dockerfile-build-output [role=status]')?.textContent.includes('checks passed')"), 'clean check');
+  await clickButton('Build arguments');
+  await clickButton('Build image');
+  await waitFor(() => window.evaluate<boolean>(`(() => {
+    const panel = document.querySelector('#dockerfile-build-panel-basic:not([hidden])');
+    return panel?.querySelector('[role=alert]')?.textContent.includes('image name and tag') &&
+      document.activeElement === panel.querySelector('input[placeholder="my-image"]');
+  })()`), 'missing image details prompt after a successful check');
+  assert.equal(fs.existsSync(built), false);
+  await window.evaluate(`(() => {
+    const form = document.querySelector('.dockerfile-build-dialog');
+    const arch = form.querySelector('select');
+    arch.value = 'amd64';
+    arch.dispatchEvent(new Event('change', { bubbles: true }));
+    const [image, tag] = [...form.querySelectorAll('input[required]')];
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    set.call(image, 'demo/web');
+    image.dispatchEvent(new Event('input', { bubbles: true }));
+    set.call(tag, 'v1');
+    tag.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await clickButton('Build arguments');
+  await clickButton('Build image');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.dockerfile-build-output pre')?.textContent.includes('#1 Building')"), 'live build output');
+  assert.equal(fs.existsSync(built), false);
+  await clickButton('Cancel');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.dockerfile-build-output [role=status]')?.textContent.includes('Operation canceled')"), 'canceled build');
+  await clickButton('Build image');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.dockerfile-build-output pre')?.textContent.includes('#1 Building')"), 'retried build output');
+  fs.writeFileSync(finish, '');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('.dockerfile-build-output [role=status]')?.textContent.includes('Build succeeded')"), 'successful build');
+  await clickButton('Close');
+  await waitFor(() => window.evaluate<boolean>(`(() => {
+    const table = document.querySelector('.build-table table');
+    const columns = [...table.querySelectorAll('thead th')].map(cell => cell.textContent);
+    const row = table.querySelector('tbody tr');
+    return row?.cells[columns.indexOf('Image name')]?.textContent === 'demo/web' &&
+      row.cells[columns.indexOf('Tag')]?.textContent === 'v1' &&
+      !row.textContent.includes('source directory');
+  })()`), 'build history refresh with image name and tag in separate columns');
+  await window.evaluate("document.querySelector('#nav-images').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#image-rows')?.textContent.includes('demo/web')"), 'loaded local image');
 });
 
 test('Electron isolates local instance data and safely creates and deletes profiles', {

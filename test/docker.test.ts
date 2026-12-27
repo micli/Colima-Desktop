@@ -42,6 +42,58 @@ test('pulls an authenticated Hub tag through the Docker socket and reports failu
   assert.equal(requests.length, 2);
 });
 
+test('adds a tag by image ID without moving another image’s tag and validates the push source', async (t) => {
+  const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-image-actions-'));
+  const socketPath = path.join(directory, 'docker.sock');
+  const source = `sha256:${'a'.repeat(64)}`;
+  const other = `sha256:${'b'.repeat(64)}`;
+  const refs = new Map([['docker.io/alice/app:v1', other]]);
+  const changes: string[] = [];
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url ?? '', 'http://localhost');
+    const target = decodeURIComponent(url.pathname).slice('/images/'.length);
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'GET' && target.endsWith('/json')) {
+      const id = refs.get(target.slice(0, -'/json'.length));
+      if (id) response.end(JSON.stringify({ Id: id }));
+      else response.writeHead(404).end(JSON.stringify({ message: 'not found' }));
+    } else if (request.method === 'POST' && target === `${source}/tag`) {
+      const ref = `${url.searchParams.get('repo')}:${url.searchParams.get('tag')}`;
+      changes.push(ref);
+      refs.set(`docker.io/${ref}`, source);
+      response.writeHead(201).end();
+    } else if (request.method === 'POST' && target === 'docker.io/alice/app/push') {
+      changes.push(`push:${url.searchParams.get('tag')}`);
+      response.end('{"status":"Pushing","id":"layer"}\n{"errorDetail":{"message":"denied by registry"}}\n');
+    } else {
+      response.writeHead(404).end(JSON.stringify({ message: 'unexpected request' }));
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, resolve);
+  });
+  t.after(async () => {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const docker = createDockerService(socketPath);
+  const auth = { username: 'alice', password: 'fixture-token' };
+  await assert.rejects(docker.tagImage(source, 'https://registry.example.com/alice/app:v2'), { key: 'invalidImageReference' });
+  await assert.rejects(docker.tagImage(source, 'index.docker.io/alice/app:v1'), { key: 'imageTagConflict' });
+  await assert.rejects(docker.pushImage({ id: source, reference: null }, auth, () => {}), { key: 'invalidImageReference' });
+  await assert.rejects(docker.pushImage({ id: source, reference: 'alice/app:v1' }, auth, () => {}), { key: 'imagePushSourceChanged' });
+  assert.deepEqual(changes, []);
+  await docker.tagImage(source, 'alice/app');
+  await docker.tagImage(source, 'alice/app:latest');
+  assert.equal(refs.get('docker.io/alice/app:v1'), other);
+  const progress: string[] = [];
+  await assert.rejects(docker.pushImage({ id: source, reference: 'alice/app:latest' }, auth,
+    (item) => progress.push(item.status)), /denied by registry/);
+  assert.deepEqual(changes, ['alice/app:latest', 'push:latest']);
+  assert.deepEqual(progress, ['Pushing']);
+});
+
 test('lists containers, samples resources, and performs validated Docker actions', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-docker-test-'));
   const socketPath = path.join(directory, 'docker.sock');

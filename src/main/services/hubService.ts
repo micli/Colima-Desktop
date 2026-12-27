@@ -83,6 +83,10 @@ export function createHubService({ request = fetch }: HubServiceOptions = {}) {
     return session;
   }
 
+  function registryCredentials(current: ReturnType<typeof currentSession>) {
+    return { username: current.username, password: current.secret, serveraddress: 'https://index.docker.io/v1/' };
+  }
+
   async function get(url: string, authenticated = false): Promise<Response> {
     const current = authenticated ? currentSession() : null;
     const getResponse = (accessToken?: string) => send(url, {
@@ -167,7 +171,11 @@ export function createHubService({ request = fetch }: HubServiceOptions = {}) {
       const current = currentSession();
       if (typeof repository !== 'string' || !validHubRepository(repository) ||
           !repository.startsWith(`${current.username}/`)) throw new Error('Invalid Docker Hub repository');
-      return { username: current.username, password: current.secret, serveraddress: 'https://index.docker.io/v1/' };
+      return registryCredentials(current);
+    },
+
+    pushCredentials() {
+      return session ? registryCredentials(session) : null;
     },
 
     async listRepositories(query: unknown, page: unknown): Promise<HubRepositoryPage> {

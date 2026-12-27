@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
 import { registryMirrorLimit, validRegistryMirror } from '../../registryMirrors';
-import type { BuildBuilder, ColimaSettings, ColimaSettingsChanges, DesktopBridge, DesktopTheme, LocalizedMessage, ModelRunner } from '../../types';
+import type { BuildBuilderSelection, ColimaSettings, ColimaSettingsChanges, DesktopBridge, DesktopTheme, LocalizedMessage, ModelRunner } from '../../types';
 import { Icon } from './icons';
 import { BridgeError, dialogKeys, localizedError, unwrap } from './uiUtils';
 
@@ -141,7 +141,7 @@ export function Settings({ t, locale, theme, bridge, busy, preferenceErrors, ins
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [docsError, setDocsError] = useState<LocalizedMessage | null>(null);
   const [notice, setNotice] = useState(false);
-  const [builders, setBuilders] = useState<BuildBuilder[] | null>(null);
+  const [builderSelection, setBuilderSelection] = useState<BuildBuilderSelection | null>(null);
   const [builderError, setBuilderError] = useState<LocalizedMessage | null>(null);
   const [builderLoading, setBuilderLoading] = useState(false);
   const [loginAtStartup, setLoginAtStartup] = useState<boolean | null>(null);
@@ -213,10 +213,10 @@ export function Settings({ t, locale, theme, bridge, busy, preferenceErrors, ins
     try {
       if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
       const result = unwrap(await bridge.listBuilders());
-      if (mounted.current) setBuilders(result);
+      if (mounted.current) setBuilderSelection(result);
     } catch (reason) {
       if (mounted.current) {
-        setBuilders(null);
+        setBuilderSelection(null);
         setBuilderError(localizedError(reason));
       }
     } finally {
@@ -291,13 +291,13 @@ export function Settings({ t, locale, theme, bridge, busy, preferenceErrors, ins
     setMirrorSelection(next);
   }
 
-  async function selectBuilder(name: string) {
+  async function selectBuilder(name: string | null) {
     if (!bridge || workingRef.current || busy) return;
     workingRef.current = true;
     setWorking(true);
     setBuilderError(null);
     try {
-      unwrap(await bridge.useBuildBuilder(name));
+      unwrap(await bridge.setBuildBuilder(name));
       await loadBuilders();
     } catch (reason) {
       if (mounted.current) setBuilderError(localizedError(reason));
@@ -452,11 +452,29 @@ export function Settings({ t, locale, theme, bridge, busy, preferenceErrors, ins
           }}><option value="docker">Docker Model Runner</option><option value="ramalama">Ramalama</option></select></label>}
         {section === 'builders' && <div className="settings-group">
           <p className="settings-hint">{t('settingsBuilderHint')}</p>
-          <p className="settings-hint">{t('buildScopeHint')}</p>
           {builderError && <div className="notice notice-error" role="alert">{t(builderError.key, builderError.parameters)} <button type="button" className="text-button" onClick={() => void loadBuilders()}>{t('settingsReload')}</button></div>}
           {builderLoading && <p className="settings-hint" role="status">{t('settingsLoading')}</p>}
-          {builders?.length === 0 && <p className="settings-hint">{t('settingsNoBuilders')}</p>}
-          <div className="build-builder-list">{builders?.map((builder) => <div key={builder.name} className="build-builder-option"><div><strong>{builder.name}</strong><small>{builder.driver}</small></div>{builder.selected ? <span className="build-current-builder">{t('settingsCurrentBuilder')}</span> : <button type="button" className="button" disabled={working || busy || builderLoading} onClick={() => void selectBuilder(builder.name)}>{t('settingsUseBuilder')}</button>}</div>)}</div>
+          {builderSelection && <>
+            {!builderSelection.builders.length && <p className="settings-hint">{t('settingsNoBuilders')}</p>}
+            {builderSelection.preferredBuilder && builderSelection.preferredBuilder !== builderSelection.selectedBuilder &&
+              <div className="notice" role="status">{t('buildBuilderPreferenceUnavailable', { name: builderSelection.preferredBuilder })}</div>}
+            <div className="build-builder-list">
+              <div className="build-builder-option">
+                <strong>{t('settingsAutomaticBuilder')}</strong>
+                {builderSelection.preferredBuilder === null
+                  ? <span className="build-current-builder">{t('settingsCurrentBuilder')}</span>
+                  : <button type="button" className="button" disabled={working || busy || builderLoading}
+                    onClick={() => void selectBuilder(null)}>{t('settingsUseBuilder')}</button>}
+              </div>
+              {builderSelection.builders.map((builder) => <div key={builder.name} className="build-builder-option">
+                <div><strong>{builder.name}</strong><small>{t('builderDriver', { driver: builder.driver })}</small></div>
+                {builder.selected
+                  ? <span className="build-current-builder">{t('settingsCurrentBuilder')}</span>
+                  : <button type="button" className="button" disabled={working || busy || builderLoading}
+                    onClick={() => void selectBuilder(builder.name)}>{t('settingsUseBuilder')}</button>}
+              </div>)}
+            </div>
+          </>}
         </div>}
         {section === 'updates' && <div className="settings-group">
           <p className="settings-hint">{t('settingsUpdateHint')}</p>

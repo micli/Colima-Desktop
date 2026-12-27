@@ -88,7 +88,7 @@ async function readChunks(response: Response, limit: number, consume: (chunk: Ui
 
 async function downloadRelease(
   repository: string, assetName: (version: string) => string, destination: string,
-  request: NonNullable<InstallerOptions['request']>
+  request: NonNullable<InstallerOptions['request']>, progress: (current: number, total: number) => void
 ): Promise<string> {
   const headers = { 'User-Agent': 'Colima-Desktop', Accept: 'application/vnd.github+json' };
   const response = await request(`https://api.github.com/repos/${repository}/releases/latest`, {
@@ -118,11 +118,16 @@ async function downloadRelease(
   );
   const file = await fs.open(destination, 'wx', 0o700);
   const hash = createHash('sha256');
+  const total = asset.size;
   let size: number;
+  let downloaded = 0;
   try {
-    size = await readChunks(binary, asset.size, async (chunk) => {
+    progress(0, total);
+    size = await readChunks(binary, total, async (chunk) => {
       hash.update(chunk);
       await file.writeFile(chunk);
+      downloaded += chunk.byteLength;
+      progress(downloaded, total);
     });
   } finally {
     await file.close();
@@ -269,7 +274,8 @@ export function createColimaInstaller({
       try {
         const colimaFile = path.join(temporaryDirectory, 'colima');
         progress({ stage: 'colima' });
-        const version = await downloadRelease('abiosoft/colima', () => names.colima, colimaFile, request);
+        const version = await downloadRelease('abiosoft/colima', () => names.colima, colimaFile, request,
+          (current, total) => progress({ stage: 'colima', current, total }));
         const downloadedColima = versionFromOutput(await run(colimaFile, ['version'], env, 15_000), 'Colima');
         if (downloadedColima !== version) throw new Error('Downloaded Colima version does not match the release');
 
@@ -277,7 +283,8 @@ export function createColimaInstaller({
         if (!reuseBuildx) {
           progress({ stage: 'buildx' });
           const buildxFile = path.join(temporaryDirectory, 'docker-buildx');
-          installedBuildx = await downloadRelease('docker/buildx', (tag) => `buildx-${tag}.${names.buildx}`, buildxFile, request);
+          installedBuildx = await downloadRelease('docker/buildx', (tag) => `buildx-${tag}.${names.buildx}`, buildxFile, request,
+            (current, total) => progress({ stage: 'buildx', current, total }));
           const downloadedVersion = versionFromOutput(await run(buildxFile, ['version'], env, 15_000), 'Docker Buildx');
           if (downloadedVersion !== installedBuildx) throw new Error('Downloaded Docker Buildx version does not match the release');
           await fs.rename(buildxFile, managedBuildx);

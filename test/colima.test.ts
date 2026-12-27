@@ -225,11 +225,24 @@ test('installs verified Colima and Buildx releases for supported platforms', asy
 
   for (const [platform, architecture, name, buildxPlatform] of cases) {
     const requests: string[] = [];
-    const request = releaseRequest(name, `buildx-v2.3.4.${buildxPlatform}`, requests);
+    const requestRelease = releaseRequest(name, `buildx-v2.3.4.${buildxPlatform}`, requests);
+    const request: typeof fetch = async (input, init) => {
+      const response = await requestRelease(input, init);
+      if (String(input).endsWith('/releases/latest')) return response;
+      const binary = new Uint8Array(await response.arrayBuffer());
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(binary.slice(0, 9));
+          controller.enqueue(binary.slice(9));
+          controller.close();
+        }
+      }));
+    };
     const home = path.join(directory, `${platform}-${architecture}`);
     const installDirectory = path.join(home, 'bin');
     const plugin = path.join(home, 'custom-docker', 'cli-plugins', 'docker-buildx');
     const stages: string[] = [];
+    const downloads: { stage: string; current?: number; total?: number }[] = [];
     const run = async (command: string, args: string[]) => {
       if (command === '/usr/bin/sw_vers') return '14.0';
       if (command === 'docker' && args[0] === 'buildx') {
@@ -244,7 +257,10 @@ test('installs verified Colima and Buildx releases for supported platforms', asy
       directory: installDirectory, platform, architecture, request, run,
       environment: { HOME: home, DOCKER_CONFIG: path.join(home, 'custom-docker'), PATH: '/nonexistent' }
     });
-    const result = await installer.install(({ stage }) => stages.push(stage));
+    const result = await installer.install(({ stage, current, total }) => {
+      if (current === undefined) stages.push(stage);
+      else downloads.push({ stage, current, total });
+    });
     assert.deepEqual(result, { version: 'v1.2.3', buildxVersion: 'v2.3.4', buildxExisting: false });
     assert.equal(fs.readFileSync(path.join(installDirectory, 'colima'), 'utf8'), 'official colima fixture');
     assert.equal(fs.readFileSync(plugin, 'utf8'), 'official buildx fixture');
@@ -253,6 +269,14 @@ test('installs verified Colima and Buildx releases for supported platforms', asy
     assert.ok(requests.includes(`https://github.com/abiosoft/colima/releases/download/v1.2.3/${name}`));
     assert.ok(requests.includes(`https://github.com/docker/buildx/releases/download/v2.3.4/buildx-v2.3.4.${buildxPlatform}`));
     assert.deepEqual(stages, ['checking', 'colima', 'buildx', 'verifying']);
+    assert.deepEqual(downloads, [
+      { stage: 'colima', current: 0, total: 23 },
+      { stage: 'colima', current: 9, total: 23 },
+      { stage: 'colima', current: 23, total: 23 },
+      { stage: 'buildx', current: 0, total: 23 },
+      { stage: 'buildx', current: 9, total: 23 },
+      { stage: 'buildx', current: 23, total: 23 }
+    ]);
     assert.deepEqual(await installer.install(), result);
     assert.equal(fs.readlinkSync(plugin), path.join(installDirectory, 'docker-buildx'));
   }

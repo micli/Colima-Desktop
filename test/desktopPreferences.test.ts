@@ -21,6 +21,23 @@ test('persists the stop-on-quit preference and reports invalid data', (t) => {
   assert.throws(() => preferences.getStopOnQuit(), /Invalid/);
 });
 
+test('persists builder preferences per instance and can reset one to automatic', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-preferences-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const preferences = createDesktopPreferences(directory);
+  preferences.setStopOnQuit(true);
+  preferences.setBuildBuilder('default', 'local-cache');
+  preferences.setBuildBuilder('dev', 'dev-cache');
+  const restored = createDesktopPreferences(directory);
+  assert.equal(restored.getStopOnQuit(), true);
+  assert.equal(restored.getBuildBuilder('default'), 'local-cache');
+  assert.equal(restored.getBuildBuilder('dev'), 'dev-cache');
+  restored.setBuildBuilder('default', null);
+  restored.setStopOnQuit(false);
+  assert.equal(restored.getBuildBuilder('default'), null);
+  assert.equal(restored.getBuildBuilder('dev'), 'dev-cache');
+});
+
 test('waits for shutdown, ignores repeated quit requests, and permits the final quit', async () => {
   let busy = false;
   let stopped = 0;

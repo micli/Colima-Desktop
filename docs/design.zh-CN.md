@@ -43,7 +43,9 @@ Electron 主进程
 
 Docker 管理功能需要所选实例使用 Docker 运行时且 Socket 可用。
 应用内切换实例不更改主机 Docker 上下文；Colima 启动实例时可能更改该上下文。
-构建记录和构建器来自 Docker Buildx 的当前构建器，不保证与所选实例对应。
+构建操作和历史记录均显式指定连接到所选实例 Docker Socket 的 Buildx 构建器。
+命名 Docker 上下文的构建器使用 `--context`；`default` 和 `docker-container` 构建器直接使用所选实例的 Docker Socket。
+构建器偏好按实例保存，不修改 Buildx 命令行默认值。
 托盘状态及启停操作针对默认实例。
 
 ## 安全边界

@@ -22,6 +22,10 @@ async function waitFor(check, description) {
   throw new Error(`Timed out waiting for ${description}`);
 }
 
+function closeAbout(window) {
+  return window.webContents.executeJavaScript('document.querySelector(".about-footer button").click()');
+}
+
 require(path.join(process.env.COLIMA_TEST_BUILD_DIR || path.join(process.cwd(), 'out'), 'main', 'index.js'));
 
 void (async () => {
@@ -42,29 +46,68 @@ void (async () => {
   await waitFor(() => first.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'modal About window');
   const about = await first.webContents.executeJavaScript(`(() => {
     const dialog = document.querySelector('.about-dialog');
-    const scroll = dialog.querySelector('.about-content');
+    const tabs = [...dialog.querySelectorAll('[role="tab"]')];
+    const visiblePanels = [...dialog.querySelectorAll('[role="tabpanel"]')].filter((panel) => panel.checkVisibility());
     return {
       title: dialog.querySelector('h2').textContent,
-      text: dialog.textContent,
-      libraries: Array.from(dialog.querySelectorAll('tbody tr'), (row) => Array.from(row.cells, (cell) => cell.textContent)),
-      scrollable: scroll.scrollHeight > scroll.clientHeight,
-      focused: dialog.contains(document.activeElement)
+      tabLabels: tabs.map((tab) => tab.textContent),
+      selected: tabs.filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.id),
+      focused: document.activeElement.id,
+      visible: visiblePanels.map((panel) => panel.id),
+      text: visiblePanels[0].innerText,
+      repository: visiblePanels[0].querySelector('a')?.href
     };
   })()`);
   assert.equal(about.title, '关于 Colima Desktop');
+  assert.deepEqual(about.tabLabels, ['基本信息', '第三方库', '隐私声明']);
+  assert.deepEqual(about.selected, ['about-tab-basic']);
+  assert.equal(about.focused, 'about-tab-basic');
+  assert.deepEqual(about.visible, ['about-panel-basic']);
   assert.match(about.text, /Copyright \(c\) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot/);
-  assert.match(about.text, /隐私说明/);
-  assert.doesNotMatch(about.text, /草稿|审核/);
-  assert.match(about.text, /GitHub/);
-  assert.equal(about.focused, true);
-  assert.equal(about.scrollable, true);
+  assert.equal(about.repository, 'https://github.com/micli/Colima-Desktop');
   const manifest = require(path.join(process.cwd(), 'package.json'));
   const lock = require(path.join(process.cwd(), 'package-lock.json'));
   assert.equal(await first.webContents.executeJavaScript('document.querySelector(".sidebar-version span").textContent'), manifest.version);
+  assert.equal(await first.webContents.executeJavaScript(`(() => {
+    const version = document.querySelector('.sidebar-version').getBoundingClientRect();
+    const button = document.querySelector('#open-about').getBoundingClientRect();
+    return button.height > 0 && button.top >= version.bottom;
+  })()`), true);
   const libraries = [...new Set([...Object.keys(manifest.dependencies), 'electron', 'tailwindcss'])]
     .map((name) => [name, lock.packages[`node_modules/${name}`].version, lock.packages[`node_modules/${name}`].license]);
-  assert.deepEqual(about.libraries, libraries);
   assert.match(about.text, new RegExp(`版本 ${manifest.version.replaceAll('.', '\\.')}`));
+  await first.webContents.executeJavaScript("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))");
+  await waitFor(() => first.webContents.executeJavaScript(
+    'document.activeElement.id === "about-tab-libraries" && document.activeElement.getAttribute("aria-selected") === "true"'
+  ), 'About libraries tab via keyboard');
+  const libraryPanel = await first.webContents.executeJavaScript(`(() => {
+    const dialog = document.querySelector('.about-dialog');
+    const panel = dialog.querySelector('#about-panel-libraries');
+    const close = dialog.querySelector('.about-footer button');
+    const button = close.getBoundingClientRect();
+    return {
+      visible: panel.checkVisibility() && !dialog.querySelector('#about-panel-basic').checkVisibility(),
+      libraries: Array.from(panel.querySelectorAll('tbody tr'), (row) => Array.from(row.cells, (cell) => cell.textContent)),
+      closeAtBottom: button.height > 0 && button.top >= panel.getBoundingClientRect().bottom &&
+        button.bottom <= dialog.getBoundingClientRect().bottom
+    };
+  })()`);
+  assert.equal(libraryPanel.visible, true);
+  assert.deepEqual(libraryPanel.libraries, libraries);
+  assert.equal(libraryPanel.closeAtBottom, true);
+  await first.webContents.executeJavaScript('document.querySelector("#about-tab-privacy").click()');
+  const privacy = await waitFor(() => first.webContents.executeJavaScript(`(() => {
+    const panel = document.querySelector('#about-panel-privacy');
+    if (!panel.checkVisibility() || document.querySelector('#about-panel-libraries').checkVisibility()) return null;
+    const bullets = [...panel.querySelectorAll('ul > li')].filter((item) => {
+      const style = getComputedStyle(item);
+      return item.checkVisibility() && style.display === 'list-item' && style.listStyleType !== 'none';
+    });
+    return { text: panel.innerText, bulletCount: bullets.length };
+  })()`), 'About privacy tab via click');
+  assert.equal(privacy.bulletCount, 4);
+  assert.match(privacy.text, /当前版本未实现应用自身的遥测/);
+  assert.doesNotMatch(privacy.text, /草稿|审核/);
   first.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
   first.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
   await waitFor(() => first.webContents.executeJavaScript('!document.querySelector(".about-dialog")'), 'About window dismissal');
@@ -73,19 +116,22 @@ void (async () => {
     assert.equal(aboutItem.label, '关于 Colima Desktop');
     aboutItem.click();
     await waitFor(() => first.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'native About menu');
-    await first.webContents.executeJavaScript('document.querySelector(".about-dialog button").click()');
+    await closeAbout(first);
     await waitFor(() => first.webContents.executeJavaScript('!document.querySelector(".about-dialog")'), 'native About close');
   }
-  await first.webContents.executeJavaScript('document.querySelector("#open-settings").focus()');
-  menu.items[8].click();
-  await waitFor(() => first.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'About from tray');
+  await first.webContents.executeJavaScript(`(() => {
+    const button = document.querySelector('#open-about');
+    button.focus();
+    button.click();
+  })()`);
+  await waitFor(() => first.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'About from sidebar');
   await first.webContents.executeJavaScript('document.querySelector("#open-hub-account").focus()');
   assert.equal(await first.webContents.executeJavaScript('document.querySelector(".about-dialog").contains(document.activeElement)'), true);
-  await first.webContents.executeJavaScript('document.querySelector(".about-dialog button").click()');
-  await waitFor(() => first.webContents.executeJavaScript('document.activeElement?.id === "open-settings"'), 'About focus restoration');
+  await closeAbout(first);
+  await waitFor(() => first.webContents.executeJavaScript('document.activeElement?.id === "open-about"'), 'About focus restoration');
   for (const [language, heading, excluded] of [
     ['en-US', 'Privacy notice', 'draft'],
-    ['zh-TW', '隱私說明', '草稿']
+    ['zh-TW', '隱私聲明', '草稿']
   ]) {
     menu.items[3].click();
     await waitFor(() => first.webContents.executeJavaScript('!!document.querySelector("#language")'), 'language setting');
@@ -102,7 +148,7 @@ void (async () => {
     assert.ok(text.includes(heading));
     assert.ok(!text.toLowerCase().includes(excluded.toLowerCase()));
     assert.ok(text.includes('GitHub'));
-    await first.webContents.executeJavaScript('document.querySelector(".about-dialog button").click()');
+    await closeAbout(first);
     await waitFor(() => first.webContents.executeJavaScript('!document.querySelector(".about-dialog")'), 'translated About close');
   }
   menu.items[3].click();
@@ -123,7 +169,7 @@ void (async () => {
   menu.items[8].click();
   const reopened = await waitFor(() => BrowserWindow.getAllWindows()[0], 'window reopening');
   await waitFor(() => reopened.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'About after reopening');
-  await reopened.webContents.executeJavaScript('document.querySelector(".about-dialog button").click()');
+  await closeAbout(reopened);
   menu.items[3].click();
   await waitFor(() => reopened.webContents.executeJavaScript('!!document.querySelector("#language")'), 'settings after reopening');
   await waitFor(() => menu.items[5].enabled, 'start action');
@@ -150,7 +196,20 @@ void (async () => {
     '!!document.querySelector(".app-content") && !document.querySelector(".app-content").inert'
   ), 'tray operation completion');
   await waitFor(() => duringOperation.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'deferred About window');
-  await duringOperation.webContents.executeJavaScript('document.querySelector(".about-dialog button").click()');
+  await closeAbout(duringOperation);
+  await duringOperation.webContents.executeJavaScript('document.querySelector("#settings-close")?.click()');
+  await waitFor(() => duringOperation.webContents.executeJavaScript(
+    '!!document.querySelector(".app-layout:not([hidden]) #start-default:not(:disabled)")'
+  ), 'instance page ready');
+  const headingTop = () => duringOperation.webContents.executeJavaScript('document.querySelector(".page-heading").getBoundingClientRect().top');
+  const initialHeadingTop = await headingTop();
+  await duringOperation.webContents.executeJavaScript('document.querySelector("#start-default").click()');
+  await waitFor(() => duringOperation.webContents.executeJavaScript(
+    'document.querySelector("#notice:not([hidden])")?.textContent.includes("default 已启动。") && !document.querySelector(".app-content").inert'
+  ), 'visible start confirmation');
+  assert.equal(await headingTop(), initialHeadingTop);
+  await waitFor(() => duringOperation.webContents.executeJavaScript('document.querySelector("#notice").hidden'), 'start confirmation expires');
+  assert.equal(await headingTop(), initialHeadingTop);
   console.log('TRAY_E2E_OK');
   menu.items[9].click();
 })().catch((error) => {

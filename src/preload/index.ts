@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BuildBuilder, BuildHistorySnapshot, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerPullProgress, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, TerminalEvent, VolumeSnapshot } from '../types';
+import type { BuildBuilderSelection, BuildHistorySnapshot, BuildOutcome, BuildSource, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, ImageTransferProgress, TerminalEvent, VolumeSnapshot } from '../types';
 
 export type { ColimaAction, ColimaInstallResult, ColimaResult, ColimaSnapshot, ContainerSummary, DesktopBridge } from '../types';
 
@@ -73,19 +73,19 @@ const desktop: DesktopBridge = {
   listMyHubTags: (repository, page) => invoke<ColimaResult<HubTagPage>>('hub:my-tags', repository, page),
   pullMyHubImage: (repository, tag) => invoke<ColimaResult<void>>('hub:pull', repository, tag),
   onHubPullProgress: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, progress: ContainerPullProgress) => listener(progress);
+    const handler = (_event: Electron.IpcRendererEvent, progress: ImageTransferProgress) => listener(progress);
     ipcRenderer.on('hub:pull-progress', handler);
     return () => ipcRenderer.removeListener('hub:pull-progress', handler);
   },
   pullPublicHubImage: (repository, tag) => invoke<ColimaResult<void>>('docker:pull-image', repository, tag),
   onPublicHubPullProgress: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, progress: ContainerPullProgress) => listener(progress);
+    const handler = (_event: Electron.IpcRendererEvent, progress: ImageTransferProgress) => listener(progress);
     ipcRenderer.on('docker:pull-image-progress', handler);
     return () => ipcRenderer.removeListener('docker:pull-image-progress', handler);
   },
   createContainer: (options) => invoke<ColimaResult<ContainerCreateResult>>('docker:create-container', options),
   onContainerCreateProgress: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, stage: unknown, detail?: ContainerPullProgress) => {
+    const handler = (_event: Electron.IpcRendererEvent, stage: unknown, detail?: ImageTransferProgress) => {
       if (stage === 'pulling' || stage === 'creating' || stage === 'starting') listener(stage, detail);
     };
     ipcRenderer.on('docker:create-progress', handler);
@@ -95,16 +95,31 @@ const desktop: DesktopBridge = {
   inspectImage: (id) => invoke<ColimaResult<ContainerImage>>('docker:inspect-image', id),
   imageHistory: (id) => invoke<ColimaResult<ImageHistoryEntry[]>>('docker:image-history', id),
   runImage: (id, name) => invoke<ColimaResult<void>>('docker:run-image', id, name),
+  tagImage: (id, reference) => invoke<ColimaResult<void>>('docker:tag-image', id, reference),
+  pushImage: (target) => invoke<ColimaResult<void>>('docker:push-image', target),
+  onImagePushProgress: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: ImageTransferProgress) => listener(progress);
+    ipcRenderer.on('docker:push-image-progress', handler);
+    return () => ipcRenderer.removeListener('docker:push-image-progress', handler);
+  },
   removeImage: (target) => invoke<ColimaResult<void>>('docker:remove-image', target),
   listVolumes: () => invoke<ColimaResult<VolumeSnapshot>>('docker:list-volumes'),
   volumeSizes: () => invoke<ColimaResult<Record<string, number | null>>>('docker:volume-sizes'),
   cloneVolume: (source, destination) => invoke<ColimaResult<void>>('docker:clone-volume', source, destination),
   removeVolume: (name) => invoke<ColimaResult<void>>('docker:remove-volume', name),
   listBuildHistory: () => invoke<ColimaResult<BuildHistorySnapshot>>('builds:list'),
-  removeBuilds: (ids) => invoke<ColimaResult<void>>('builds:remove', ids),
-  importBuild: () => invoke<ColimaResult<boolean>>('builds:import'),
-  useBuildBuilder: (name) => invoke<ColimaResult<void>>('builds:use-builder', name),
-  listBuilders: () => invoke<ColimaResult<BuildBuilder[]>>('builds:list-builders'),
+  checkBuildEngine: () => invoke<ColimaResult<void>>('builds:check-engine'),
+  removeBuilds: (builder, ids) => invoke<ColimaResult<void>>('builds:remove', builder, ids),
+  chooseDockerfile: () => invoke<ColimaResult<BuildSource | null>>('builds:choose-dockerfile'),
+  runDockerfile: (mode, options) => invoke<ColimaResult<BuildOutcome>>('builds:run-dockerfile', mode, options),
+  cancelDockerfile: () => invoke<ColimaResult<void>>('builds:cancel-dockerfile'),
+  onBuildOutput: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, text: string) => listener(text);
+    ipcRenderer.on('builds:output', handler);
+    return () => ipcRenderer.removeListener('builds:output', handler);
+  },
+  setBuildBuilder: (name) => invoke<ColimaResult<void>>('builds:set-builder', name),
+  listBuilders: () => invoke<ColimaResult<BuildBuilderSelection>>('builds:list-builders'),
   getColimaSettings: () => invoke<ColimaResult<ColimaSettings | null>>('colima:get-settings'),
   saveColimaSettings: (revision, changes) => invoke<ColimaResult<ColimaSettings>>('colima:save-settings', revision, changes),
   getLoginAtStartup: () => invoke<ColimaResult<boolean | null>>('app:get-login-at-startup'),
@@ -120,6 +135,7 @@ const desktop: DesktopBridge = {
     return () => ipcRenderer.removeListener('colima:changed', listener);
   },
   openInstallGuide: () => invoke<void>('app:open-install-guide'),
+  openProjectRepository: () => invoke<void>('app:open-project-repository'),
   openColimaGuide: (guide) => invoke<void>('app:open-colima-guide', guide),
   openDockerEngineDocs: () => invoke<void>('app:open-docker-engine-docs'),
   startTerminal: (id, target, size) => invoke<ColimaResult<void>>('terminal:start', id, target, size),

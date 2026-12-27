@@ -11,6 +11,11 @@ if (process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT || process.env.DOCKER_
   process.stderr.write('fixture inherited a Docker connection setting\n');
   process.exit(1);
 }
+if (process.env.FAKE_IMAGE_PUSH_LOG && process.argv[4] === 'image' && process.argv[5] === 'push') {
+  fs.writeFileSync(process.env.FAKE_IMAGE_PUSH_LOG, JSON.stringify(process.argv.slice(2)));
+  process.stdout.write('fixture push complete\n', () => process.exit(0));
+  return;
+}
 if (process.env.FAKE_HUB_LOGIN_MODE === 'fail') {
   process.stdout.write('Failed to start web-based login - falling back to command line login...\n');
   setInterval(() => {}, 1000);

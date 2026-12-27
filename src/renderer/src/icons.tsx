@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
-import { ArrowDown, ArrowRight, ArrowUp, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Columns3, Copy, Download, EllipsisVertical, ExternalLink, Grid2X2, HardDrive, Layers, ListFilter, Pencil, Play, Plus, RefreshCw, Search, Server, Settings, Square, Terminal, Trash2, UserRound, Wrench, X } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUp, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Columns3, Copy, Download, EllipsisVertical, ExternalLink, Grid2X2, HardDrive, Layers, ListFilter, Pencil, Play, Plus, RefreshCw, Search, Server, Settings, Square, Tag, Terminal, Trash2, Upload, UserRound, Wrench, X } from 'lucide-react';
 
 const icons = {
   grid: Grid2X2,
@@ -7,6 +7,8 @@ const icons = {
   layers: Layers,
   disk: HardDrive,
   download: Download,
+  upload: Upload,
+  tag: Tag,
   search: Search,
   refresh: RefreshCw,
   play: Play,

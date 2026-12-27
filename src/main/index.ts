@@ -14,7 +14,7 @@ import { createVolumeService } from './services/volumeService';
 import { createHubService } from './services/hubService';
 import { createHubLoginService } from './services/hubLoginService';
 import hubCredentialHelperPath from './services/hubCredentialHelper.cjs?asset';
-import { createBuildService } from './services/buildService';
+import { BuildTargetError, createBuildService, dockerfileSource } from './services/buildService';
 import { configDirectory, createSettingsService, newProfileUsesDefaultMirrors } from './services/settingsService';
 import { createDesktopPreferences } from './services/desktopPreferences';
 import { createQuitHandler } from './services/quitHandler';
@@ -29,7 +29,7 @@ import { menuTemplate } from '../menu';
 import { trayMenuTemplate } from '../tray';
 import type { TrayState } from '../tray';
 import { acquireSingleInstanceLock, showOrCreateWindow } from '../single-instance';
-import type { ColimaAction, ColimaGuide, ColimaOperation, ColimaResult } from '../types';
+import type { BuildOutcome, ColimaAction, ColimaGuide, ColimaOperation, ColimaResult } from '../types';
 
 const colimaDirectory = path.join(app.getPath('userData'), 'bin');
 const colima = createColima({ managedExecutable: path.join(colimaDirectory, 'colima') });
@@ -47,6 +47,8 @@ const hubLogin = createHubLoginService({
 });
 let volumes = createVolumeService(activeSocket);
 const builds = createBuildService();
+const buildFiles = new Map<number, string>();
+const buildControllers = new Map<number, AbortController>();
 let settings = createSettingsService({ profile: activeProfile });
 const terminals = createTerminalService(() => activeSocket);
 const containerLogs = createContainerLogService(() => activeSocket);
@@ -54,6 +56,7 @@ const rendererFile = path.join(__dirname, '../renderer/index.html');
 const developmentRenderer = !app.isPackaged && process.env.ELECTRON_RENDERER_URL;
 const rendererUrl = new URL(developmentRenderer || pathToFileURL(rendererFile)).href;
 const installUrl = 'https://github.com/abiosoft/colima/blob/main/docs/INSTALL.md';
+const projectRepositoryUrl = 'https://github.com/micli/Colima-Desktop';
 const dockerEngineDocsUrl = 'https://docs.docker.com/reference/cli/dockerd/#daemon-configuration-file';
 const colimaGuideUrls: Record<ColimaGuide, string> = {
   profiles: 'https://colima.run/docs/profiles/',
@@ -292,6 +295,8 @@ function createWindow(): void {
     terminals.closeOwner(owner);
     containerLogs.closeOwner(owner);
     hubLogin.cancel(owner);
+    buildFiles.delete(owner);
+    buildControllers.get(owner)?.abort();
   };
   window.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) closeSessions();
@@ -334,6 +339,12 @@ function terminalRequest(event: IpcMainInvokeEvent, operation: (owner: number) =
 function validateHubSender(event: IpcMainInvokeEvent): void {
   const frame = event.senderFrame;
   if (!frame || frame !== event.sender.mainFrame || frame.url !== rendererUrl) throw new Error('Invalid Docker Hub IPC sender');
+}
+
+function buildOwner(event: IpcMainInvokeEvent): number {
+  const frame = event.senderFrame;
+  if (!frame || frame !== event.sender.mainFrame || frame.url !== rendererUrl) throw new Error('Invalid build IPC sender');
+  return event.sender.id;
 }
 
 function logRequest<T>(event: IpcMainInvokeEvent, operation: (owner: number) => T | Promise<T>): Promise<ColimaResult<T>> {
@@ -651,6 +662,37 @@ if (lockError !== null) {
       actionInProgress = false;
     }
   }));
+  ipcMain.handle('docker:tag-image', (_event, id: unknown, reference: unknown) => respond(async () => {
+    if (actionInProgress) throw new ColimaError('errorBusy');
+    actionInProgress = true;
+    try {
+      await docker.tagImage(id, reference);
+    } catch (error) {
+      if (error instanceof ColimaError) throw error;
+      throw new ColimaError('errorDockerImageAction', { detail: errorDetail(error) });
+    } finally {
+      actionInProgress = false;
+    }
+  }));
+  ipcMain.handle('docker:push-image', (event, target: unknown) => respond(async () => {
+    if (actionInProgress) throw new ColimaError('errorBusy');
+    actionInProgress = true;
+    const credentials = hub.pushCredentials();
+    const redact = (text: string) => credentials ? text.replaceAll(credentials.password, '[redacted]') : text;
+    try {
+      validateHubSender(event);
+      await docker.pushImage(target, credentials, (progress) => {
+        if (!event.sender.isDestroyed()) event.sender.send('docker:push-image-progress', {
+          ...progress, status: redact(progress.status), layer: progress.layer ? redact(progress.layer) : undefined
+        });
+      });
+    } catch (error) {
+      if (error instanceof ColimaError) throw error;
+      throw new ColimaError('errorDockerImagePush', { detail: redact(errorDetail(error)) });
+    } finally {
+      actionInProgress = false;
+    }
+  }));
   ipcMain.handle('docker:remove-image', (_event, target: unknown) => respond(async () => {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
@@ -711,14 +753,21 @@ if (lockError !== null) {
   }));
   ipcMain.handle('builds:list', () => respond(async () => {
     try {
-      return await builds.list();
+      return await builds.list(activeSocket, desktopPreferences.getBuildBuilder(activeProfile), docker.listBuildImages);
     } catch (error) {
       throw new ColimaError('errorBuildHistory', { detail: errorDetail(error) });
     }
   }));
+  ipcMain.handle('builds:check-engine', () => respond(async () => {
+    try {
+      await docker.ping();
+    } catch (error) {
+      throw new ColimaError('errorBuildEngine', { detail: errorDetail(error) });
+    }
+  }));
   ipcMain.handle('builds:list-builders', () => respond(async () => {
     try {
-      return await builds.listBuilders();
+      return await builds.listBuilders(activeSocket, desktopPreferences.getBuildBuilder(activeProfile));
     } catch (error) {
       throw new ColimaError('errorBuildHistory', { detail: errorDetail(error) });
     }
@@ -754,46 +803,77 @@ if (lockError !== null) {
       actionInProgress = false;
     }
   }));
-  ipcMain.handle('builds:remove', (_event, ids: unknown) => respond(async () => {
+  ipcMain.handle('builds:remove', (_event, builder: unknown, ids: unknown) => respond(async () => {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;
     try {
-      await builds.remove(ids);
+      await builds.remove(activeSocket, desktopPreferences.getBuildBuilder(activeProfile), builder, ids);
     } catch (error) {
+      if (error instanceof BuildTargetError) throw new ColimaError('errorBuildTarget');
       throw new ColimaError('errorBuildAction', { detail: errorDetail(error) });
     } finally {
       actionInProgress = false;
     }
   }));
-  ipcMain.handle('builds:import', () => respond(async () => {
-    const result = await dialog.showOpenDialog({
-      properties: ['openFile'],
-      filters: [{ name: 'Docker build archive', extensions: ['dockerbuild'] }]
-    });
-    if (result.canceled || !result.filePaths[0]) return false;
+  ipcMain.handle('builds:choose-dockerfile', (event) => respond(async () => {
+    try {
+      buildOwner(event);
+      const window = BrowserWindow.fromWebContents(event.sender);
+      if (!window) throw new Error('Build window is unavailable');
+      const result = await dialog.showOpenDialog(window, {
+        title: translate(locale, 'chooseDockerfile'),
+        properties: ['openFile']
+      });
+      if (result.canceled || !result.filePaths[0]) return null;
+      const source = await dockerfileSource(result.filePaths[0]);
+      buildFiles.set(buildOwner(event), source.dockerfile);
+      return source;
+    } catch (error) {
+      throw new ColimaError('errorBuildFile', { detail: errorDetail(error) });
+    }
+  }));
+  ipcMain.handle('builds:run-dockerfile', (event, mode: unknown, options: unknown) => respond<BuildOutcome>(async () => {
     if (actionInProgress) throw new ColimaError('errorBusy');
+    const owner = buildOwner(event);
+    const file = buildFiles.get(owner);
+    if (!file || (mode !== 'check' && mode !== 'build')) throw new ColimaError('buildFileRequired');
+    const controller = new AbortController();
+    buildControllers.set(owner, controller);
     actionInProgress = true;
     try {
-      await builds.import(result.filePaths[0]);
-      return true;
+      await builds.runDockerfile(mode, file, options, activeSocket, desktopPreferences.getBuildBuilder(activeProfile), controller.signal, (text) => {
+        if (!controller.signal.aborted && !event.sender.isDestroyed()) event.sender.send('builds:output', text);
+      });
+      return 'completed';
     } catch (error) {
-      throw new ColimaError('errorBuildImport', { detail: errorDetail(error) });
+      if (controller.signal.aborted) return 'canceled';
+      if (error instanceof ColimaError) throw error;
+      if (error instanceof BuildTargetError) throw new ColimaError('errorBuildTarget');
+      throw new ColimaError(mode === 'check' ? 'errorBuildCheck' : 'errorBuildRun', { detail: errorDetail(error) });
     } finally {
+      buildControllers.delete(owner);
       actionInProgress = false;
     }
   }));
-  ipcMain.handle('builds:use-builder', (_event, name: unknown) => respond(async () => {
+  ipcMain.handle('builds:cancel-dockerfile', (event) => respond(async () => {
+    buildControllers.get(buildOwner(event))?.abort();
+  }));
+  ipcMain.handle('builds:set-builder', (event, name: unknown) => respond(async () => {
     if (actionInProgress) throw new ColimaError('errorBusy');
+    buildOwner(event);
     actionInProgress = true;
     try {
-      await builds.use(name);
+      const preferred = await builds.validatePreference(activeSocket, name);
+      desktopPreferences.setBuildBuilder(activeProfile, preferred);
     } catch (error) {
+      if (error instanceof BuildTargetError) throw new ColimaError('errorBuildTarget');
       throw new ColimaError('errorBuildAction', { detail: errorDetail(error) });
     } finally {
       actionInProgress = false;
     }
   }));
   ipcMain.handle('app:open-install-guide', () => shell.openExternal(installUrl));
+  ipcMain.handle('app:open-project-repository', () => shell.openExternal(projectRepositoryUrl));
   ipcMain.handle('app:open-colima-guide', (_event, guide: unknown) => {
     if (guide !== 'profiles' && guide !== 'configuration' && guide !== 'runtimes' && guide !== 'faq') {
       throw new Error('Unsupported Colima guide');

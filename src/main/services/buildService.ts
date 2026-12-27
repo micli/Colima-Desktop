@@ -1,13 +1,62 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { BuildBuilder, BuildHistorySnapshot, BuildRecord } from '../../types';
-import { commandEnvironment } from './colimaService';
+import type { ImageInfo } from 'dockerode';
+import { validBuildArguments } from '../../buildArguments';
+import { errorDetail } from '../../errors';
+import { buildLogLimit } from '../../types';
+import type { BuildBuilder, BuildBuilderSelection, BuildHistorySnapshot, BuildMode, BuildRecord, BuildSource } from '../../types';
+import { validImageTag } from '../../containerCreation';
+import { ColimaError, commandEnvironment } from './colimaService';
 
 const executeFile = promisify(execFile);
+const jsonFormat = '{{json .}}';
 
-type CommandRunner = (args: string[]) => Promise<string>;
+type CommandRunner = (args: string[], signal?: AbortSignal) => Promise<string>;
+type BuildRunner = (args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void) => Promise<void>;
+type BuildImage = Pick<ImageInfo, 'Id' | 'RepoTags' | 'RepoDigests'>;
+const attachmentFormat = '{{range .Attachments}}{{println .Type .Digest}}{{end}}';
+const imageIndexTypes = new Set(['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json']);
+const imageManifestTypes = new Set(['application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json']);
+
+export class BuildTargetError extends Error {}
+
+export async function dockerfileSource(file: string): Promise<BuildSource> {
+  if (!path.isAbsolute(file) || !(await stat(file)).isFile()) throw new Error('Select a regular Dockerfile');
+  return { dockerfile: file, context: path.dirname(file) };
+}
+
+function streamBuild(args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('docker', args, { cwd, env: commandEnvironment(), signal, stdio: ['ignore', 'pipe', 'pipe'] });
+    let pending = '';
+    let tail = '';
+    let processError: Error | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    function flush() {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      if (pending) output(pending);
+      pending = '';
+    }
+    function append(text: string) {
+      pending = (pending + text).slice(-buildLogLimit);
+      tail = (tail + text).slice(-2000);
+      timer ??= setTimeout(flush, 60);
+    }
+    child.stdout.setEncoding('utf8').on('data', append);
+    child.stderr.setEncoding('utf8').on('data', append);
+    child.on('error', (error) => { processError = error; });
+    child.once('close', (code, killedBy) => {
+      flush();
+      if (processError) { reject(processError); return; }
+      if (code === 0) resolve();
+      else reject(new Error(tail.trim() || `Docker Buildx exited with ${killedBy ?? code}`));
+    });
+  });
+}
 
 function buildId(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value)) {
@@ -30,25 +79,84 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function buildersFromOutput(output: string): BuildBuilder[] {
-  const builders: BuildBuilder[] = [];
-  for (const line of output.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('\\_') || trimmed.startsWith('NAME/')) continue;
-    const fields = trimmed.split(/\s+/);
-    const rawName = fields[0];
-    if (!rawName) continue;
-    const selected = rawName.endsWith('*') || fields[1] === '*';
-    const name = builderName(rawName.replace(/\*$/, ''));
-    const driverIndex = fields[1] === '*' ? 2 : 1;
-    const driver = fields[driverIndex];
-    if (typeof driver !== 'string' || !driver) throw new Error('Invalid builder list response');
-    builders.push({ name, driver, selected });
+function jsonLines(output: string): Record<string, unknown>[] {
+  return output.split(/\r?\n/).filter((line) => line.trim()).map((line) => object(JSON.parse(line)));
+}
+
+function socketArgs(socket: string): string[] {
+  if (!path.isAbsolute(socket)) throw new Error('Invalid Colima Docker socket path');
+  return ['--host', `unix://${socket}`];
+}
+
+function builderArgs(socket: string, builder: BuildBuilder): string[] {
+  // Buildx requires the matching CLI context for a named Docker-context builder.
+  return builder.driver === 'docker' && builder.name !== 'default'
+    ? ['--context', builder.name]
+    : socketArgs(socket);
+}
+
+async function existingPath(file: string): Promise<string | null> {
+  try {
+    return await realpath(file);
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+    throw error;
   }
-  if (!builders.length || builders.filter((builder) => builder.selected).length !== 1) {
-    throw new Error('Unable to determine the selected Docker builder');
+}
+
+async function localBuilders(run: CommandRunner, socket: string, preferredBuilder: string | null, signal?: AbortSignal): Promise<BuildBuilderSelection> {
+  const root = socketArgs(socket);
+  const canonical = await existingPath(socket);
+  if (!canonical) return { builders: [], selectedBuilder: null, preferredBuilder };
+  const [contextOutput, builderOutput] = await Promise.all([
+    run([...root, 'context', 'ls', '--format', jsonFormat], signal),
+    run([...root, 'buildx', 'ls', '--format', jsonFormat], signal)
+  ]);
+  const endpoints = new Map<string, string>();
+  for (const row of jsonLines(contextOutput)) {
+    if (typeof row.Name === 'string' && typeof row.DockerEndpoint === 'string' && !row.Error) endpoints.set(row.Name, row.DockerEndpoint);
   }
-  return builders;
+  endpoints.set('default', `unix://${socket}`);
+  const matches = new Map<string, Promise<boolean>>();
+  function matchesSocket(endpoint: string): Promise<boolean> {
+    const host = endpoints.get(endpoint) ?? endpoint;
+    if (!host.startsWith('unix://') || !path.isAbsolute(host.slice(7))) return Promise.resolve(false);
+    const result = matches.get(host) ?? existingPath(host.slice(7)).then((candidate) => candidate === canonical);
+    matches.set(host, result);
+    return result;
+  }
+  const rows = jsonLines(builderOutput);
+  const compatible = await Promise.all(rows.map(async (row): Promise<BuildBuilder | null> => {
+    const { Driver: driver } = row;
+    if (driver !== 'docker' && driver !== 'docker-container') return null;
+    const name = builderName(row.Name);
+    if (driver === 'docker') {
+      if (!await matchesSocket(name)) return null;
+    } else {
+      if (!Array.isArray(row.Nodes) || !row.Nodes.length) return null;
+      const nodes: unknown[] = row.Nodes;
+      const local = await Promise.all(nodes.map((node) => {
+        const { Endpoint } = object(node);
+        return typeof Endpoint === 'string' ? matchesSocket(Endpoint) : false;
+      }));
+      if (!local.every(Boolean)) return null;
+    }
+    return { name, driver, selected: false };
+  }));
+  const candidates = new Map<string, BuildBuilder | null>();
+  for (const [index, row] of rows.entries()) {
+    if (typeof row.Name !== 'string') continue;
+    const builder = compatible[index] ?? null;
+    const previous = candidates.get(row.Name);
+    candidates.set(row.Name, previous === undefined || previous?.driver === builder?.driver ? builder : null);
+  }
+  const builders = [...candidates.values()].filter((builder) => builder !== null)
+    .sort((left, right) => left.name.localeCompare(right.name));
+  const automatic = builders.find(({ driver, name }) => driver === 'docker' && name !== 'default') ??
+    builders.find(({ driver }) => driver === 'docker');
+  const selected = builders.find(({ name }) => name === preferredBuilder) ?? automatic;
+  if (selected) selected.selected = true;
+  return { builders, selectedBuilder: selected?.name ?? null, preferredBuilder };
 }
 
 function buildsFromOutput(output: string, builder: string): BuildRecord[] {
@@ -88,6 +196,7 @@ function buildsFromOutput(output: string, builder: string): BuildRecord[] {
       return {
         id,
         name: record.name || '—',
+        imageReferences: [],
         status: record.status,
         createdAt: record.created_at,
         duration,
@@ -102,6 +211,7 @@ function buildsFromOutput(output: string, builder: string): BuildRecord[] {
     return {
       id: buildId(record.ID),
       name: record.Name,
+      imageReferences: [],
       status: record.Status,
       createdAt: record.CreatedAt,
       duration: record.Duration,
@@ -111,52 +221,140 @@ function buildsFromOutput(output: string, builder: string): BuildRecord[] {
   });
 }
 
+function localImageReferences(images: BuildImage[]): Map<string, Set<string>> {
+  const references = new Map<string, Set<string>>();
+  for (const image of images) {
+    const tags = (image.RepoTags ?? []).filter((tag) => tag && tag !== '<none>:<none>');
+    if (!tags.length) continue;
+    const digests = [image.Id, ...(image.RepoDigests ?? []).map((reference) => reference.split('@')[1])];
+    for (const digest of digests) {
+      if (!digest) continue;
+      const existing = references.get(digest) ?? new Set<string>();
+      for (const tag of tags) existing.add(tag);
+      references.set(digest, existing);
+    }
+  }
+  return references;
+}
+
+function outputDigests(output: string): string[] {
+  const indexes: string[] = [];
+  const manifests: string[] = [];
+  for (const line of output.trim().split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [type, digest] = line.trim().split(/\s+/);
+    if (!type || !digest || !/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid build attachment descriptor');
+    if (imageIndexTypes.has(type)) indexes.push(digest);
+    else if (imageManifestTypes.has(type)) manifests.push(digest);
+  }
+  return indexes.length ? indexes : manifests;
+}
+
+async function addBuildImages(records: BuildRecord[], builder: string, runner: CommandRunner,
+  loadImages: () => Promise<BuildImage[]>): Promise<string | undefined> {
+  const completed = records.filter((record) => record.status.toLowerCase() === 'completed');
+  if (!completed.length) return;
+  let references: Map<string, Set<string>>;
+  try {
+    references = localImageReferences(await loadImages());
+  } catch (error) {
+    return errorDetail(error);
+  }
+  if (!references.size) return;
+
+  let warning: string | undefined;
+  for (let offset = 0; offset < completed.length; offset += 4) {
+    const results = await Promise.allSettled(completed.slice(offset, offset + 4).map(async (record) => {
+      const output = await runner(['buildx', 'history', 'inspect', '--builder', builder, '--format', attachmentFormat, record.id]);
+      record.imageReferences = [...new Set(outputDigests(output).flatMap((digest) => [...(references.get(digest) ?? [])]))].sort();
+    }));
+    for (const result of results) {
+      if (result.status === 'rejected') warning ??= errorDetail(result.reason);
+    }
+  }
+  return warning;
+}
+
 export function createBuildService(
-  runner: CommandRunner = async (args) => {
+  runner: CommandRunner = async (args, signal) => {
     const { stdout } = await executeFile('docker', args, {
       encoding: 'utf8',
       timeout: 15_000,
       maxBuffer: 4 * 1024 * 1024,
-      env: commandEnvironment()
+      env: commandEnvironment(),
+      signal
     });
     return stdout;
-  }
+  },
+  runBuild: BuildRunner = streamBuild
 ) {
+  function listBuilders(socket: string, preferred: string | null, signal?: AbortSignal) {
+    return localBuilders(runner, socket, preferred, signal);
+  }
+  async function matchedBuilder(socket: string, preferred: string | null, expected: unknown, signal?: AbortSignal): Promise<BuildBuilder> {
+    const name = builderName(expected);
+    const selection = await listBuilders(socket, preferred, signal);
+    const builder = selection.builders.find((item) => item.selected && item.name === name);
+    if (!builder) throw new BuildTargetError();
+    return builder;
+  }
   return {
-    async listBuilders(): Promise<BuildBuilder[]> {
-      return buildersFromOutput(await runner(['buildx', 'ls']));
-    },
+    listBuilders,
 
-    async list(): Promise<BuildHistorySnapshot> {
-      const [builderOutput, historyOutput] = await Promise.all([
-        runner(['buildx', 'ls']),
-        runner(['buildx', 'history', 'ls', '--format', 'json'])
-      ]);
-      const builders = buildersFromOutput(builderOutput);
-      const selectedBuilder = builders.find((builder) => builder.selected);
-      if (!selectedBuilder) throw new Error('Unable to determine the selected Docker builder');
+    async list(socket: string, preferred: string | null, loadImages: () => Promise<BuildImage[]>): Promise<BuildHistorySnapshot> {
+      const selection = await listBuilders(socket, preferred);
+      const builder = selection.builders.find((item) => item.selected);
+      if (!builder) return { ...selection, builds: [] };
+      const root = builderArgs(socket, builder);
+      let builds: BuildRecord[];
+      try {
+        const historyOutput = await runner([...root, 'buildx', 'history', 'ls', '--format', 'json', '--builder', builder.name]);
+        builds = buildsFromOutput(historyOutput, builder.name);
+      } catch (error) {
+        return {
+          builds: [],
+          ...selection,
+          historyError: { key: 'errorBuildHistory', parameters: { detail: errorDetail(error) } }
+        };
+      }
+      const imageDetailsError = await addBuildImages(builds, builder.name, (args) => runner([...root, ...args]), loadImages);
       return {
-        builds: buildsFromOutput(historyOutput, selectedBuilder.name),
-        builders,
-        selectedBuilder: selectedBuilder.name
+        builds,
+        ...selection,
+        ...(imageDetailsError ? { imageDetailsError } : {})
       };
     },
 
-    async remove(ids: unknown): Promise<void> {
+    async remove(socket: string, preferred: string | null, expected: unknown, ids: unknown): Promise<void> {
       if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100) throw new Error('Invalid build selection');
       const validated = ids.map(buildId);
-      await runner(['buildx', 'history', 'rm', ...validated]);
+      const builder = await matchedBuilder(socket, preferred, expected);
+      await runner([...builderArgs(socket, builder), 'buildx', 'history', 'rm', '--builder', builder.name, ...validated]);
     },
 
-    async import(filePath: unknown): Promise<void> {
-      if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || path.extname(filePath).toLowerCase() !== '.dockerbuild') {
-        throw new Error('Invalid build archive path');
-      }
-      await runner(['buildx', 'history', 'import', '--file', filePath]);
+    async runDockerfile(mode: BuildMode, file: string, value: unknown, socket: string, preferred: string | null, signal: AbortSignal,
+      output: (text: string) => void): Promise<void> {
+      const options = object(value);
+      const { architecture, builder, image, tag, buildArgs } = options;
+      if (architecture !== 'amd64' && architecture !== 'arm64') throw new Error('Invalid target architecture');
+      if (mode === 'build' && (typeof image !== 'string' || image.length > 255 || !/^[a-z0-9][a-z0-9._/:-]*$/.test(image) ||
+          typeof tag !== 'string' || !validImageTag(tag))) throw new Error('Invalid image name or tag');
+      if (!validBuildArguments(buildArgs)) throw new ColimaError('invalidBuildArguments');
+      const source = await dockerfileSource(file);
+      const selected = await matchedBuilder(socket, preferred, builder, signal);
+      signal.throwIfAborted();
+      await runBuild([
+        ...builderArgs(socket, selected), 'buildx', 'build', '--builder', selected.name, '--progress', 'plain', '--platform', `linux/${architecture}`, '--file', source.dockerfile,
+        ...buildArgs.flatMap(({ name, value }) => ['--build-arg', `${name}=${value}`]),
+        ...(mode === 'check' ? ['--check'] : ['--load', '--tag', `${image}:${tag}`]), '.'
+      ], source.context, signal, output);
     },
 
-    async use(name: unknown): Promise<void> {
-      await runner(['buildx', 'use', builderName(name)]);
+    async validatePreference(socket: string, name: unknown): Promise<string | null> {
+      if (name === null) return null;
+      const preferred = builderName(name);
+      if (!(await listBuilders(socket, preferred)).builders.some((builder) => builder.name === preferred)) throw new BuildTargetError();
+      return preferred;
     }
   };
 }

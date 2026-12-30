@@ -39,9 +39,9 @@ The principal directories are:
 The main process stores the selected instance name and Docker Socket. Switching instances recreates the Docker, volume, and settings services. Containers, images, volumes, and instance settings target the selected instance. The selection returns to `default` when the application restarts. Existing container terminal and log sessions retain the Socket captured when they were created.
 
 Docker management requires the selected instance to use the Docker runtime and have an accessible Socket.
-Containerd container and image requests instead run `colima nerdctl` against the selected profile and its `default` namespace. They do not use the Docker Socket or context.
+Containerd container, image, and volume requests instead run `colima nerdctl` against the selected profile and its `default` namespace. They do not use the Docker Socket or context. Volume size is read only when that nerdctl supports `--size`.
 Containerd log sessions follow `nerdctl logs` in the selected guest. Historical reads filter the whole-second Nerdctl response at nanosecond precision to preserve the cursor.
-Incus uses its own Unix socket provider scoped to the selected Colima profile and the Incus `default` project. The provider waits for server operations to finish and excludes nested VMs. Interactive CLI sessions use a private configuration with an explicit local remote.
+Incus is not supported. Existing Incus instances can be stopped or deleted, but the app will not start them or manage their containers.
 Switching instances in the app does not change the host Docker context, although starting an instance with Colima may change it.
 Build operations and history use an explicit Buildx builder connected to the selected instance's Docker socket.
 Named Docker-context builders use `--context`; the `default` builder and `docker-container` builders use the selected local socket directly.

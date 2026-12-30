@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { isMap, parseDocument } from 'yaml';
+import { isIncusRuntime } from '../../colimaProfiles';
 import type { ColimaRuntime } from '../../colimaProfiles';
 import { defaultRegistryMirrors, registryMirrorLimit, validRegistryMirror } from '../../registryMirrors';
 import type { ColimaSettings, ColimaSettingsChanges } from '../../types';
@@ -33,24 +34,6 @@ export async function configDirectory(home: string, environment: NodeJS.ProcessE
   return legacy;
 }
 
-export async function checkIncusStart(profile: string, create: boolean, home = os.homedir(), environment = process.env,
-  platform = process.platform): Promise<void> {
-  const root = await configDirectory(home, environment, platform);
-  const lima = environment.LIMA_HOME || path.join(root, '_lima');
-  const id = profile === 'default' ? 'colima' : `colima-${profile}`;
-  const state = path.join(lima, id, 'colima.yaml');
-  if (create) {
-    if (await exists(path.join(lima, '_disks', id)) || await exists(state)) {
-      throw new Error('This name has retained Colima data. Use a different name or recover the instance in a terminal.');
-    }
-    return;
-  }
-  if (platform !== 'darwin') return;
-  const config = parseDocument(await fs.readFile(state, 'utf8'), { uniqueKeys: true });
-  if (config.errors.length || !isMap(config.contents)) throw new Error('Cannot verify the Incus VM network configuration');
-  if (config.getIn(['network', 'address']) === true) throw new Error('This Incus instance uses direct host networking. Start it in a terminal to handle any administrator prompt.');
-}
-
 export async function inheritsIncusRuntime(profile: string, home = os.homedir(), environment = process.env,
   platform = process.platform): Promise<boolean> {
   const root = await configDirectory(home, environment, platform);
@@ -65,7 +48,7 @@ export async function inheritsIncusRuntime(profile: string, home = os.homedir(),
     const config = parseDocument(text, { uniqueKeys: true });
     if (config.errors.length || !isMap(config.contents)) throw new Error('Cannot verify the Colima runtime configuration');
     const runtime = config.get('runtime');
-    if (typeof runtime === 'string' && runtime) return runtime === 'incus';
+    if (typeof runtime === 'string' && runtime) return isIncusRuntime(runtime);
   }
   return false;
 }

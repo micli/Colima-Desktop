@@ -114,7 +114,7 @@ export function MyHub({ t, locale, bridge, account, available, busy, onSignIn, p
         <th>{t(repository ? 'imageTag' : 'name')}</th>
         <th>{t(repository ? 'hubLastUpdated' : 'status')}</th>
         {!repository && <th>{t('hubDescription')}</th>}
-        <th>{t('actions')}</th>
+        <th className="actions-header">{t('actions')}</th>
       </tr></thead>
       <tbody>
         {loading && <tr><td className="empty-state" colSpan={repository ? 3 : 4}>{t(repository ? 'hubLoadingTags' : 'hubLoadingRepositories')}</td></tr>}

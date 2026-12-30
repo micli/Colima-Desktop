@@ -14,7 +14,7 @@ npm ci
 npm start
 ```
 
-The sidebar shows the Colima version, Buildx for Docker instances, and the server version for the selected running containerd or Incus instance. Use the install button if a listed component is missing, or update components from the Updates settings page.
+The sidebar shows the Colima version, Buildx for Docker instances, and the server version for the selected running containerd instance. Use the install button if a listed component is missing, or update components from the Updates settings page.
 Select **About** below the Colima Desktop version in the sidebar for application information.
 The app checks for Lima and the Docker CLI, and for QEMU when required. Missing dependencies are installed through Homebrew.
 The app does not install Homebrew or use sudo.
@@ -26,7 +26,7 @@ See the [Colima installation documentation](https://colima.run/docs/installation
 
 ## Manage instances
 
-1. On the Instances page, start the default instance or create and start a named instance. Choose Docker (the default) or containerd. You cannot change its runtime without deleting the instance. You can also select and manage an existing Incus instance.
+1. On the Instances page, start the default instance or create and start a named instance. Choose Docker (the default) or containerd. You cannot change its runtime without deleting the instance. Incus is not supported. Existing Incus instances can be stopped or deleted, but the app will not start them or manage their containers.
 2. Select an instance in the list. The title bar shows its name and runtime. Management actions target the selected instance.
 3. Stop an instance when you no longer need it. Stopping does not delete its data.
 4. Before deleting an instance, stop it and back up its data. Deletion permanently removes the VM, configuration, containers, images, and volumes, but not files in host mount directories.
@@ -35,17 +35,9 @@ Creating an instance installs Colima if missing and checks Lima and the VM's QEM
 
 Success notices clear automatically without moving the page content. Errors remain visible.
 The selection returns to `default` when the application restarts. Switching instances does not change the host Docker context, but Colima may change it when starting an instance.
-The Containers, Images, and Builds pages support Docker and containerd. Containerd operations use the selected instance's `default` namespace; they do not include Kubernetes's `k8s.io` namespace. Both runtimes support logs, metrics, and Docker Hub image search and pulls. Select a container name to view its properties; editing resource limits on containerd requires a nerdctl version that supports the update flags. The Volumes page still requires Docker.
+The Containers, Images, Volumes, and Builds pages support Docker and containerd. Containerd operations use the selected instance's `default` namespace; they do not include Kubernetes's `k8s.io` namespace. Both runtimes support logs, metrics, and Docker Hub image search and pulls. Select a container name to view its properties; editing resource limits on containerd requires a nerdctl version that supports the update flags.
 The tray shows and controls the default instance. Closing the window leaves the app running in the background; quitting does not stop Colima.
 Linux desktop environments need system tray support.
-
-### Incus
-
-The app manages containers in the selected Colima instance's Incus `default` project. View properties, start, stop, restart, pause, resume, or open an interactive shell. Stop an Incus container before deleting it. Shell access requires the local Incus CLI and `/bin/sh` inside the container.
-
-On the Images page, import a system image such as `alpine/3.22` from the public Linux Containers image server or a public Docker Hub image such as `alpine:3.22` when the server supports OCI. Create a container from one of the imported images. Dockerfile builds, nested virtual machines, private registries, metrics, and logs are not part of the Incus preview.
-
-Creating a new Incus Colima profile is a macOS developer preview. To opt in from a source checkout, run `COLIMA_DESKTOP_ENABLE_INCUS_CREATE=1 npm start`. The preview disables direct host networking and does not switch your default Incus remote. Start an existing profile that was created with direct host networking in a terminal to handle any administrator prompt. The app does not rewrite its network configuration or reuse retained data when creating a profile.
 
 ## Manage containers and images
 
@@ -72,10 +64,13 @@ Signing out in the app does not revoke access tokens Docker may have created.
 
 ## Volumes, builds, and terminal
 
-The Volumes page lists Docker volumes and host path mounts used by containers.
-Deleting a volume permanently deletes its data, and Docker does not allow deletion while a container references it.
-Cloning requires the local `busybox:latest` image. Running containers using the source volume must be stopped before copying and remain stopped.
-An incomplete destination volume may remain after a failure; cloning is not a consistent backup for databases or similar applications.
+The Volumes page lists named volumes and host path mounts for the selected Docker or containerd instance.
+Containerd volumes are limited to that instance's `default` namespace. A volume row shows the containers that reference it, their state, and the path inside the container. Select a container name to open its properties.
+Labels, including the Compose project, are shown. A 64-character hexadecimal name is marked anonymous.
+Sizes load separately. Older nerdctl builds without volume size support still list volumes, with size shown as unavailable.
+Create a volume by name. Deleting a referenced volume is disabled; the row names the containers that block deletion. Delete unused volumes only after confirming the listed names and reclaimable size. The app deletes those names one by one and does not force-remove a volume that a container starts using.
+Docker also shows creation time, driver, scope, and driver options. Cloning is Docker-only and requires the local `busybox:latest` image. Running containers using the source volume must be stopped before copying and remain stopped.
+An incomplete destination volume may remain after a failure; cloning is not a consistent backup for databases or similar applications. Mountpoints are paths inside the Colima VM.
 
 The Builds page shows the active Colima instance and the builder it uses for new builds and history.
 New builds require a running instance and a ready build service. Docker uses Buildx. Containerd uses the VM's BuildKit and loads the image into the same `default` namespace. Select a Dockerfile in a directory mounted at the same path in the VM. The app stores only its own containerd build history; deleting these records does not remove images. Buildx Dockerfile checks are not available for containerd.

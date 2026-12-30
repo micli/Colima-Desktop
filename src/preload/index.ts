@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BuildBuilderSelection, BuildHistorySnapshot, BuildOutcome, BuildSource, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, ImageTransferProgress, TerminalEvent, VolumeSnapshot } from '../types';
+import type { BuildBuilderSelection, BuildHistorySnapshot, BuildOutcome, BuildSource, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, ImageTransferProgress, TerminalEvent, VolumeSizeReport, VolumeSnapshot } from '../types';
 
 export type { ColimaAction, ColimaInstallResult, ColimaResult, ColimaSnapshot, ContainerSummary, DesktopBridge } from '../types';
 
@@ -38,11 +38,6 @@ const desktop: DesktopBridge = {
   snapshot: () => invoke<ColimaResult<ColimaSnapshot>>('colima:snapshot'),
   components: () => invoke<ColimaResult<ComponentSnapshot>>('colima:components'),
   containerdVersion: (profile) => invoke<ColimaResult<string>>('colima:containerd-version', profile),
-  incusVersion: (profile) => invoke<ColimaResult<string>>('incus:version', profile),
-  listIncusImages: () => invoke<Awaited<ReturnType<DesktopBridge['listIncusImages']>>>('incus:images'),
-  importIncusImage: (kind, reference) => invoke<ColimaResult<void>>('incus:import-image', kind, reference),
-  createIncusContainer: (fingerprint, name, start) => invoke<ColimaResult<void>>('incus:create-container', fingerprint, name, start),
-  removeIncusImage: (fingerprint) => invoke<ColimaResult<void>>('incus:remove-image', fingerprint),
   perform: (...args) => invoke<ColimaResult<void>>('colima:perform', ...args),
   selectProfile: (profile) => invoke<ColimaResult<{ profile: string; socketPath: string }>>('colima:select-profile', profile),
   colimaOperation: () => invoke<ColimaOperation | null>('colima:operation'),
@@ -111,13 +106,15 @@ const desktop: DesktopBridge = {
   },
   removeImage: (target) => invoke<ColimaResult<void>>('docker:remove-image', target),
   listVolumes: () => invoke<ColimaResult<VolumeSnapshot>>('docker:list-volumes'),
-  volumeSizes: () => invoke<ColimaResult<Record<string, number | null>>>('docker:volume-sizes'),
+  volumeSizes: () => invoke<ColimaResult<VolumeSizeReport>>('docker:volume-sizes'),
+  createVolume: (name) => invoke<ColimaResult<void>>('docker:create-volume', name),
   cloneVolume: (source, destination) => invoke<ColimaResult<void>>('docker:clone-volume', source, destination),
   removeVolume: (name) => invoke<ColimaResult<void>>('docker:remove-volume', name),
   listBuildHistory: () => invoke<ColimaResult<BuildHistorySnapshot>>('builds:list'),
   checkBuildEngine: () => invoke<ColimaResult<void>>('builds:check-engine'),
   removeBuilds: (builder, ids) => invoke<ColimaResult<void>>('builds:remove', builder, ids),
   chooseDockerfile: () => invoke<ColimaResult<BuildSource | null>>('builds:choose-dockerfile'),
+  chooseDirectory: () => invoke<ColimaResult<string | null>>('dialog:choose-directory'),
   runDockerfile: (mode, options) => invoke<ColimaResult<BuildOutcome>>('builds:run-dockerfile', mode, options),
   cancelDockerfile: () => invoke<ColimaResult<void>>('builds:cancel-dockerfile'),
   onBuildOutput: (listener) => {

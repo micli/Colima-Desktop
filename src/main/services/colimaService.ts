@@ -4,7 +4,7 @@ import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { errorDetail } from '../../errors';
-import { baseColimaRuntime, isCreatableColimaRuntime, nerdctlArgs, nerdctlGuestArgs, usableProfileName, validProfileName } from '../../colimaProfiles';
+import { isCreatableColimaRuntime, nerdctlArgs, nerdctlGuestArgs, usableProfileName, validProfileName } from '../../colimaProfiles';
 import type { CreatableColimaRuntime } from '../../colimaProfiles';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
 import type { ColimaAction, ColimaInstance, ColimaSnapshot, ComponentSnapshot, ComponentStatus } from '../../types';
@@ -84,21 +84,14 @@ interface ColimaOptions {
   executable?: string;
   managedExecutable?: string;
   dockerExecutable?: string;
-  incusConfigDirectory?: string;
   environment?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
 }
 
-export function createColima({ executable = 'colima', managedExecutable, dockerExecutable = 'docker', incusConfigDirectory,
+export function createColima({ executable = 'colima', managedExecutable, dockerExecutable = 'docker',
   environment = process.env, platform = process.platform }: ColimaOptions = {}) {
   const env = commandEnvironment(environment, platform);
   const guestEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:CONTAINERD_|NERDCTL_|BUILDKIT_HOST$)/.test(key)));
-
-  async function incusEnvironment(): Promise<NodeJS.ProcessEnv> {
-    if (!incusConfigDirectory) return env;
-    await fs.mkdir(incusConfigDirectory, { recursive: true, mode: 0o700 });
-    return { ...env, INCUS_CONF: incusConfigDirectory, INCUS_GLOBAL_CONF: path.join(incusConfigDirectory, 'global') };
-  }
 
   async function resolveExecutable(): Promise<string> {
     if (!managedExecutable) return executable;
@@ -275,7 +268,7 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
         try {
           progress?.(instance.name, '');
           await run(['stop', `--profile=${instance.name}`], 30 * 60_000,
-            (detail) => progress?.(instance.name, detail), baseColimaRuntime(instance.runtime) === 'incus' ? await incusEnvironment() : env);
+            (detail) => progress?.(instance.name, detail));
         } catch (error) {
           const detail = error instanceof ColimaError && typeof error.parameters.detail === 'string'
             ? error.parameters.detail : errorDetail(error);
@@ -289,36 +282,17 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
       return /(?:^|\s)--registry-mirror(?:[=\s,]|$)/m.test(await run(['start', '--help'], 15_000));
     },
 
-    async perform(action: unknown, profile: unknown, { progress, mirrors = [], runtime, incus = false }: {
+    async perform(action: unknown, profile: unknown, { progress, mirrors = [], runtime }: {
       progress?: (line: string) => void;
       mirrors?: readonly string[];
       runtime?: unknown;
-      incus?: boolean;
     } = {}): Promise<void> {
       const validated = validateColimaOperation(action, profile, runtime);
       const command = validated.action === 'create' ? 'start' : validated.action;
       const flags = validated.action === 'delete' ? ['--data', '--force']
         : validated.action === 'start' || validated.runtime === 'docker' ? mirrors.map((mirror) => `--registry-mirror=${mirror}`) : [];
-      if (validated.action === 'create') {
-        flags.unshift(`--runtime=${validated.runtime}`);
-      }
-      const useIncus = validated.runtime === 'incus' || incus;
-      if (useIncus && command === 'start') {
-        flags.push('--activate=false', '--kubernetes=false');
-        if (platform === 'darwin') flags.push('--network-address=false', '--network-preferred-route=false', '--mount-inotify=false');
-      }
-      const target = `--profile=${validated.profile}`;
-      const commandEnv = useIncus ? await incusEnvironment() : env;
-      try {
-        await run([command, target, ...flags], 30 * 60_000, progress, commandEnv);
-      } catch (error) {
-        if (!useIncus || command !== 'start' || !(error instanceof ColimaError) || error.key !== 'errorCommand' ||
-            !/error starting incus:[^\r\n]*incus remote add[^\r\n]*\bEOF\b/i.test(String(error.parameters.detail))) throw error;
-        // Older Colima can leave a provisioned VM running before it registers Incus. A second start alone is ignored.
-        progress?.('Incus socket closed during first startup. Restarting the VM once to finish registration.');
-        await run(['stop', target], 30 * 60_000, progress, commandEnv);
-        await run(['start', target, ...flags.filter((flag) => !flag.startsWith('--runtime='))], 30 * 60_000, progress, commandEnv);
-      }
+      if (validated.action === 'create') flags.unshift(`--runtime=${validated.runtime}`);
+      await run([command, `--profile=${validated.profile}`, ...flags], 30 * 60_000, progress);
     }
   };
 }

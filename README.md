@@ -72,7 +72,7 @@ For platform-specific installation requirements, see the [Colima installation do
 <details>
 <summary>Instance management, progress, and tray behavior</summary>
 
-If Colima has not created an instance, select Start Default Instance on first launch. When creating a named instance, choose Docker or containerd. The runtime cannot change until you delete the instance. For existing Incus instances and opt-in creation on macOS, see the [Incus preview](docs/usage.md#incus).
+If Colima has not created an instance, select Start Default Instance on first launch. When creating a named instance, choose Docker or containerd. The runtime cannot change until you delete the instance. Incus is not supported.
 Each instance is a separate VM with its own runtime, configuration, and container data.
 Creation uses Colima defaults; Colima may reuse previously retained data with the same name.
 The first start can take time while a VM image downloads. Stopping an instance does not delete its data.

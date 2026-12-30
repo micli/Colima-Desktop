@@ -117,10 +117,10 @@ test('creates and completely deletes named profiles without accepting aliases or
   const colima = createColima({ executable, environment: { ...environment, FAKE_COLIMA_LOG: log } });
   await colima.perform('create', 'dev-1', { runtime: 'docker' });
   await colima.perform('create', 'sandbox', { runtime: 'containerd', mirrors: defaultRegistryMirrors });
-  if (process.platform === 'darwin') await colima.perform('create', 'system', { runtime: 'incus' });
   await colima.perform('start', 'sandbox');
   await assert.rejects(colima.perform('create', 'dev-1'), hasKey('errorInvalidRuntime'));
   await assert.rejects(colima.perform('create', 'dev-1', { runtime: 'container' }), hasKey('errorInvalidRuntime'));
+  await assert.rejects(colima.perform('create', 'system', { runtime: 'incus' }), hasKey('errorInvalidRuntime'));
   await assert.rejects(colima.perform('start', 'dev-1', { runtime: 'incus' }), hasKey('errorInvalidRuntime'));
   await colima.perform('delete', 'dev-1');
   await colima.perform('delete', 'Dev_1');
@@ -128,8 +128,6 @@ test('creates and completely deletes named profiles without accepting aliases or
   assert.deepEqual(commands.map((command) => command.args), [
     ['start', '--profile=dev-1', '--runtime=docker'],
     ['start', '--profile=sandbox', '--runtime=containerd'],
-    ...(process.platform === 'darwin' ? [['start', '--profile=system', '--runtime=incus', '--activate=false', '--kubernetes=false',
-      '--network-address=false', '--network-preferred-route=false', '--mount-inotify=false']] : []),
     ['start', '--profile=sandbox'],
     ['delete', '--profile=dev-1', '--data', '--force'],
     ['delete', '--profile=Dev_1', '--data', '--force']
@@ -189,22 +187,6 @@ test('reads the selected containerd server version, not a different component', 
   await assert.rejects(createColima({
     ...options, environment: { ...options.environment, FAKE_CONTAINERD_VERSION_OUTPUT: '{"Components":[{"Name":"runc","Version":"1.4.2"}]}' }
   }).containerdVersion('work'), /did not report the containerd server version/);
-});
-
-test('retries Incus remote registration once without changing the selected runtime', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-incus-retry-'));
-  t.after(() => fs.rmSync(directory, { force: true, recursive: true }));
-  const log = path.join(directory, 'commands.jsonl');
-  const failure = path.join(directory, 'fail');
-  fs.writeFileSync(failure, '');
-  const colima = createColima({ executable, environment: { ...environment, FAKE_INCUS_REMOTE_FAILURE: failure, FAKE_COLIMA_LOG: log } });
-  await colima.perform('create', 'work', { runtime: 'incus' });
-  const commands: string[][] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line).args);
-  assert.deepEqual(commands.map((args) => args.slice(0, 2)), [
-    ['start', '--profile=work'], ['stop', '--profile=work'], ['start', '--profile=work']
-  ]);
-  assert.ok(commands[0]?.includes('--runtime=incus'));
-  assert.ok(!commands[2]?.some((arg) => arg.startsWith('--runtime=')));
 });
 
 test('distinguishes a missing Buildx plugin from command and version errors', async (t) => {
@@ -431,7 +413,7 @@ test('prepares only the selected runtime and bootstraps Colima without Buildx', 
     if (runtime === 'docker') assert.deepEqual(brew, [['brew', 'install', 'qemu', 'docker']]);
     if (runtime === 'containerd') {
       assert.deepEqual(brew, []);
-      assert.ok(!commands.some(([command]) => ['docker', 'incus', 'nerdctl'].includes(command)));
+      assert.ok(!commands.some(([command]) => ['docker', 'nerdctl'].includes(command)));
       assert.equal(fs.readFileSync(path.join(directory, 'colima'), 'utf8'), 'official colima fixture');
       assert.equal(requests.length, 2);
       assert.ok(requests.every((url) => url.includes('/abiosoft/colima/')));

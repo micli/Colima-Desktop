@@ -9,23 +9,43 @@ import { createVolumeService } from '../src/main/services/volumeService';
 import { filterVolumes } from '../src/renderer/src/volumeUtils';
 import type { VolumeSummary } from '../src/types';
 
-test('filters and sorts volumes without changing the source order', () => {
+function volume(partial: Partial<VolumeSummary> & Pick<VolumeSummary, 'name'>): VolumeSummary {
+  return {
+    driver: partial.driver ?? 'local', created: null, inUse: false, active: false, anonymous: false,
+    labels: {}, mountpoint: null, scope: null, options: null, containers: [], ...partial
+  };
+}
+
+test('filters volumes by usage, labels, and container names, and sorts known sizes', () => {
   const volumes: VolumeSummary[] = [
-    { name: 'zeta', driver: 'local', created: null, inUse: false, active: false },
-    { name: 'alpha', driver: 'remote', created: null, inUse: true, active: true },
-    { name: 'beta', driver: 'local', created: null, inUse: true, active: false }
+    volume({ name: 'zeta', driver: 'local' }),
+    volume({
+      name: 'alpha', driver: 'remote', inUse: true, active: true,
+      containers: [{ containerId: 'a', containerName: 'web', state: 'running', destination: '/data', readOnly: false }]
+    }),
+    volume({
+      name: 'beta', inUse: true, labels: { 'com.docker.compose.project': 'shop' },
+      containers: [{ containerId: 'b', containerName: 'worker', state: 'exited', destination: '/cache', readOnly: true }]
+    })
   ];
-  assert.deepEqual(filterVolumes(volumes, '', 'used', true).map((volume) => volume.name), ['alpha', 'beta']);
-  assert.deepEqual(filterVolumes(volumes, 'LOCAL', 'all', false).map((volume) => volume.name), ['zeta', 'beta']);
-  assert.deepEqual(filterVolumes(volumes, 'alpha', 'unused', true), []);
-  assert.deepEqual(volumes.map((volume) => volume.name), ['zeta', 'alpha', 'beta']);
+  assert.deepEqual(filterVolumes(volumes, '', 'used', 'name', true, null).map((item) => item.name), ['alpha', 'beta']);
+  assert.deepEqual(filterVolumes(volumes, 'LOCAL', 'all', 'name', false, null).map((item) => item.name), ['zeta', 'beta']);
+  assert.deepEqual(filterVolumes(volumes, 'alpha', 'unused', 'name', true, null), []);
+  assert.deepEqual(filterVolumes(volumes, 'shop', 'all', 'name', true, null).map((item) => item.name), ['beta']);
+  assert.deepEqual(filterVolumes(volumes, 'web', 'all', 'name', true, null).map((item) => item.name), ['alpha']);
+  assert.deepEqual(filterVolumes(volumes, '', 'all', 'size', false, { alpha: 10, beta: 30, zeta: null }).map((item) => item.name), ['beta', 'alpha', 'zeta']);
+  assert.deepEqual(volumes.map((item) => item.name), ['zeta', 'alpha', 'beta']);
 });
 
 test('lists volume usage and clones safely through Docker archives', async (t) => {
   const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-volume-'));
   const socketPath = path.join(directory, 'docker.sock');
   const volumes = new Map([
-    ['unused', { Name: 'unused', Driver: 'local', CreatedAt: '2026-01-01T00:00:00Z', Labels: {} as Record<string, string> }],
+    ['unused', {
+      Name: 'unused', Driver: 'local', CreatedAt: '2026-01-01T00:00:00Z',
+      Labels: { 'com.docker.compose.project': 'demo' } as Record<string, string>,
+      Mountpoint: '/var/lib/docker/volumes/unused/_data', Scope: 'local', Options: { type: 'none' }
+    }],
     ['busy', { Name: 'busy', Driver: 'local', CreatedAt: '2026-01-02T00:00:00Z', Labels: {} as Record<string, string> }],
     ['stopped', { Name: 'stopped', Driver: 'remote', CreatedAt: '2026-01-03T00:00:00Z', Labels: {} as Record<string, string> }]
   ]);
@@ -147,21 +167,33 @@ test('lists volume usage and clones safely through Docker archives', async (t) =
     { name: 'busy', inUse: true, active: true },
     { name: 'stopped', inUse: true, active: false }
   ]);
+  assert.equal(snapshot.runtime, 'docker');
   assert.equal(snapshot.volumes[0]?.created, '2026-01-01T00:00:00Z');
+  assert.equal(snapshot.volumes[0]?.labels['com.docker.compose.project'], 'demo');
+  assert.equal(snapshot.volumes[0]?.mountpoint, '/var/lib/docker/volumes/unused/_data');
+  assert.equal(snapshot.volumes[0]?.scope, 'local');
+  assert.deepEqual(snapshot.volumes[0]?.options, { type: 'none' });
+  assert.deepEqual(snapshot.volumes.find((item) => item.name === 'busy')?.containers, [{
+    containerId: 'a'.repeat(64), containerName: 'web', state: 'running', destination: '', readOnly: false
+  }]);
   assert.deepEqual(snapshot.bindMounts, [
-    { containerId: 'a'.repeat(64), containerName: 'web', source: '/host/shared', destination: '/app', readOnly: false },
-    { containerId: 'b'.repeat(64), containerName: 'bbbbbbbbbbbb', source: '/host/shared', destination: '/data', readOnly: true }
+    { containerId: 'a'.repeat(64), containerName: 'web', containerState: 'running', source: '/host/shared', destination: '/app', readOnly: false },
+    { containerId: 'b'.repeat(64), containerName: 'bbbbbbbbbbbb', containerState: 'exited', source: '/host/shared', destination: '/data', readOnly: true }
   ]);
   malformedBind = true;
   await assert.rejects(service.list(), /complete bind mount details/);
   malformedBind = false;
-  assert.deepEqual({ ...await service.sizes() }, { unused: 1024, stopped: null });
+  const usage = await service.sizes();
+  assert.equal(usage.available, true);
+  assert.deepEqual({ ...usage.sizes }, { unused: 1024, stopped: null });
   const usageRequest = requests.find((request) => request.url.pathname === '/system/df');
   assert.equal(usageRequest?.url.searchParams.get('type'), 'volume');
   assert.equal(usageRequest?.url.searchParams.get('verbose'), 'true');
   legacySizes = true;
-  assert.deepEqual({ ...await service.sizes() }, { unused: 1024, stopped: null });
+  assert.deepEqual({ ...((await service.sizes()).sizes) }, { unused: 1024, stopped: null });
   legacySizes = false;
+  await service.create('fresh');
+  assert.equal(volumes.has('fresh'), true);
   await assert.rejects(service.remove('busy'), /volume in use/);
   await assert.rejects(service.remove('../escape'), /Invalid volume name/);
   await assert.rejects(service.clone('busy', 'no-copy'), /Stop all running containers/);

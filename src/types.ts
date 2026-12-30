@@ -32,7 +32,6 @@ export type ComponentStatus =
 export interface ComponentSnapshot {
   colima: ComponentStatus;
   buildx: ComponentStatus;
-  incusCreationEnabled?: boolean;
 }
 
 export interface ColimaInstallResult {
@@ -117,15 +116,6 @@ export interface ImageSummary {
   inUse: boolean;
 }
 
-export interface IncusImage {
-  fingerprint: string;
-  aliases: string[];
-  description: string;
-  architecture: string;
-  size: number;
-  kind: 'system' | 'oci';
-}
-
 export interface ImageHistoryEntry {
   created: number;
   createdBy: string;
@@ -200,26 +190,47 @@ export interface ContainerCreateResult {
   started: boolean;
 }
 
+export interface VolumeContainerRef {
+  containerId: string;
+  containerName: string;
+  state: string;
+  destination: string;
+  readOnly: boolean;
+}
+
 export interface VolumeSummary {
   name: string;
-  driver: string;
+  driver: string | null;
   created: string | null;
   inUse: boolean;
   active: boolean;
+  anonymous: boolean;
+  labels: Record<string, string>;
+  mountpoint: string | null;
+  scope: string | null;
+  options: Record<string, string> | null;
+  containers: VolumeContainerRef[];
 }
 
 export interface BindMountSummary {
   containerId: string;
   containerName: string;
+  containerState: string;
   source: string;
   destination: string;
   readOnly: boolean;
 }
 
 export interface VolumeSnapshot {
+  runtime: 'docker' | 'containerd';
   volumes: VolumeSummary[];
   bindMounts: BindMountSummary[];
   warnings: string[];
+}
+
+export interface VolumeSizeReport {
+  available: boolean;
+  sizes: Record<string, number | null>;
 }
 
 export interface BuildRecord {
@@ -344,11 +355,6 @@ export interface DesktopBridge {
   snapshot(): Promise<ColimaResult<ColimaSnapshot>>;
   components(): Promise<ColimaResult<ComponentSnapshot>>;
   containerdVersion(profile: string): Promise<ColimaResult<string>>;
-  incusVersion(profile: string): Promise<ColimaResult<string>>;
-  listIncusImages(): Promise<ColimaResult<IncusImage[]>>;
-  importIncusImage(kind: IncusImage['kind'], reference: string): Promise<ColimaResult<void>>;
-  createIncusContainer(fingerprint: string, name: string, start: boolean): Promise<ColimaResult<void>>;
-  removeIncusImage(fingerprint: string): Promise<ColimaResult<void>>;
   perform(...args: ColimaOperationArgs): Promise<ColimaResult<void>>;
   selectProfile(profile: string): Promise<ColimaResult<{ profile: string; socketPath: string }>>;
   colimaOperation(): Promise<ColimaOperation | null>;
@@ -387,13 +393,15 @@ export interface DesktopBridge {
   onImagePushProgress(listener: (progress: ImageTransferProgress) => void): () => void;
   removeImage(target: ImageTarget): Promise<ColimaResult<void>>;
   listVolumes(): Promise<ColimaResult<VolumeSnapshot>>;
-  volumeSizes(): Promise<ColimaResult<Record<string, number | null>>>;
+  volumeSizes(): Promise<ColimaResult<VolumeSizeReport>>;
+  createVolume(name: string): Promise<ColimaResult<void>>;
   cloneVolume(source: string, destination: string): Promise<ColimaResult<void>>;
   removeVolume(name: string): Promise<ColimaResult<void>>;
   listBuildHistory(): Promise<ColimaResult<BuildHistorySnapshot>>;
   checkBuildEngine(): Promise<ColimaResult<void>>;
   removeBuilds(builder: string, ids: string[]): Promise<ColimaResult<void>>;
   chooseDockerfile(): Promise<ColimaResult<BuildSource | null>>;
+  chooseDirectory(): Promise<ColimaResult<string | null>>;
   runDockerfile(mode: BuildMode, options: BuildOptions): Promise<ColimaResult<BuildOutcome>>;
   cancelDockerfile(): Promise<ColimaResult<void>>;
   onBuildOutput(listener: (text: string) => void): () => void;

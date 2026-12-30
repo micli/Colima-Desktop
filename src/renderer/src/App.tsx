@@ -1,14 +1,13 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { translate } from '../../i18n';
-import { baseColimaRuntime, colimaRuntimes, isCreatableColimaRuntime, managementRuntime, usableProfileName, validProfileName } from '../../colimaProfiles';
+import { baseColimaRuntime, colimaRuntimes, isCreatableColimaRuntime, isIncusRuntime, managementRuntime, usableProfileName, validProfileName } from '../../colimaProfiles';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
 import type { ColimaInstance, ImageTransferProgress, LocalizedMessage } from '../../types';
 import { AboutDialog } from './AboutDialog';
 import { Builds } from './Builds';
 import { Containers } from './Containers';
 import { Images } from './Images';
-import { IncusImages } from './IncusImages';
 import { HubAccount } from './HubAccount';
 import { Settings } from './Settings';
 import { TerminalPanel, useTerminalPanel } from './TerminalPanel';
@@ -134,6 +133,7 @@ export function App() {
   const [hubAccountError, setHubAccountError] = useState<LocalizedMessage | null>(null);
   const hubAccountRevision = useRef(0);
   const [volumesVisited, setVolumesVisited] = useState(false);
+  const [requestedContainerId, setRequestedContainerId] = useState<string | null>(null);
   const contentRef = useRef<HTMLElement>(null);
   const terminalToggle = useRef<HTMLButtonElement>(null);
   const terminal = useTerminalPanel(desktop.activeProfile);
@@ -161,22 +161,25 @@ export function App() {
   const instances = snapshot?.instances ?? null;
   const running = instances?.filter((item) => item.status === 'Running').length ?? null;
   const defaultInstance = instances?.find((item) => item.name === 'default');
-  const canStartDefault = instances !== null && (!defaultInstance || defaultInstance.status === 'Stopped');
   const selectedInstance = instances?.find((item) => item.name === desktop.activeProfile);
-  const canStartSelected = instances !== null && (selectedInstance?.status === 'Stopped' || !selectedInstance && desktop.activeProfile === 'default');
   const canStopSelected = selectedInstance?.status === 'Running';
   const reportedRuntime = selectedInstance?.runtime;
   const selectedRuntime = baseColimaRuntime(reportedRuntime) ?? (typeof reportedRuntime === 'string' ? reportedRuntime : '');
   const runtime = selectedInstance ? managementRuntime(reportedRuntime) : null;
+  const selectedIncus = isIncusRuntime(reportedRuntime);
+  const defaultIncus = isIncusRuntime(defaultInstance?.runtime);
+  const canStartDefault = instances !== null && (!defaultInstance || defaultInstance.status === 'Stopped') && !defaultIncus;
+  const canStartSelected = instances !== null && !selectedIncus &&
+    (selectedInstance?.status === 'Stopped' || !selectedInstance && desktop.activeProfile === 'default');
   const resourceAvailable = !!canStopSelected && !!runtime && (runtime !== 'docker' || !!desktop.socketPath);
   const dockerAvailable = resourceAvailable && runtime === 'docker';
+  const volumesAvailable = resourceAvailable && (runtime === 'docker' || runtime === 'containerd');
   const containerd = runtime === 'containerd';
-  const incus = runtime === 'incus';
   const buildArchitecture = selectedInstance?.arch === 'aarch64' || selectedInstance?.arch === 'arm64' ? 'arm64' :
     selectedInstance?.arch === 'x86_64' || selectedInstance?.arch === 'amd64' ? 'amd64' : '';
   const selectedStatus = loadError ? t('statusUnavailable') : !instances ? t('loadingStatus') :
     selectedInstance ? statusText(selectedInstance.status, t) : t(desktop.activeProfile === 'default' ? 'stopped' : 'statusUnavailable');
-  const componentEntries = !components ? [] : containerd || incus ? [['Colima', components.colima]] as const
+  const componentEntries = !components ? [] : containerd ? [['Colima', components.colima]] as const
     : [['Colima', components.colima], ['Buildx', components.buildx]] as const;
   const runtimeVersion = canStopSelected && desktop.runtimeVersion?.profile === desktop.activeProfile && desktop.runtimeVersion.runtime === runtime
     ? desktop.runtimeVersion.result : undefined;
@@ -185,8 +188,7 @@ export function App() {
   const query = search.trim().toLocaleLowerCase();
   const filtered = instances?.filter((item) => item.name.toLocaleLowerCase().includes(query)) ?? [];
   const profileExists = !!instances?.some((item) => item.name === profileName);
-  const incusCreationEnabled = !!components?.incusCreationEnabled;
-  const canUseRuntime = isCreatableColimaRuntime(profileRuntime) && (profileRuntime !== 'incus' || incusCreationEnabled);
+  const canUseRuntime = isCreatableColimaRuntime(profileRuntime);
   const canCreateInstance = !!instances || components?.colima.status === 'installed' || components?.colima.status === 'missing';
   const blocked = busy || scopeLocked;
 
@@ -199,6 +201,11 @@ export function App() {
     if (nextPage === 'volumes') setVolumesVisited(true);
     setPage(nextPage);
     contentRef.current?.scrollTo({ top: 0 });
+  }
+
+  function openContainer(id: string) {
+    setRequestedContainerId(id);
+    navigate('containers');
   }
 
   return (
@@ -217,7 +224,8 @@ export function App() {
                 <span className="topbar-profile-name">{desktop.activeProfile}</span>
                 {selectedRuntime && <span className="topbar-profile-runtime"> ({selectedRuntime})</span>}
               </span> · {selectedStatus}</span>
-            <button type="button" className="topbar-button" disabled={!canStartSelected || busy} onClick={() => void desktop.perform('start', desktop.activeProfile)}><Icon name="play" />{t('start')}</button>
+            <button type="button" className="topbar-button" disabled={!canStartSelected || busy} title={selectedIncus ? t('errorRuntimeUnsupported') : undefined}
+              onClick={() => void desktop.perform('start', desktop.activeProfile)}><Icon name="play" />{t('start')}</button>
             <button type="button" className="topbar-button" disabled={!canStopSelected || busy} onClick={() => void desktop.perform('stop', desktop.activeProfile)}><Icon name="stop" />{t('stop')}</button>
           </div>
           <button id="open-settings" type="button" className="topbar-button topbar-settings" aria-label={t('settings')} title={t('settings')} onClick={() => setSettingsOpen(true)}><Icon name="settings" /></button>
@@ -248,8 +256,8 @@ export function App() {
                     {component.status === 'installed' ? component.version : t(component.status === 'missing' ? 'componentMissing' : 'componentUnavailable')}
                   </dd>
                 </div>)}
-                {(containerd || incus) && <div>
-                  <dt>{incus ? 'Incus' : 'containerd'}</dt>
+                {containerd && <div>
+                  <dt>containerd</dt>
                   <dd><span className={`status-dot${runtimeVersion?.value ? ' running' : runtimeVersion?.error ? ' error' : ''}`} aria-hidden="true" />
                     {runtimeVersion?.value ?? (runtimeVersion?.error ? t('componentUnavailable') : canStopSelected ? t('loadingStatus') : selectedStatus)}
                   </dd>
@@ -292,7 +300,8 @@ export function App() {
                 <p>{t('pageDescription')}</p>
               </div>
               <div className="instance-heading-actions">
-                <button id="start-default" className="button" type="button" disabled={!canStartDefault || busy} onClick={() => void desktop.perform('start', 'default')}>
+                <button id="start-default" className="button" type="button" disabled={!canStartDefault || busy}
+                  title={defaultIncus ? t('errorRuntimeUnsupported') : undefined} onClick={() => void desktop.perform('start', 'default')}>
                   <Icon name="play" /><span>{t(busy ? 'operationInProgress' : 'startDefault')}</span>
                 </button>
                 <button id="create-instance" className="button button-primary" type="button" disabled={!canCreateInstance || busy} onClick={(event) => {
@@ -321,12 +330,13 @@ export function App() {
               </div>
               <div className="table-container">
                 <table>
-                  <thead><tr><th>{t('name')}</th><th>{t('status')}</th><th>{t('architecture')}</th><th>CPU</th><th>{t('memory')}</th><th>{t('disk')}</th><th>{t('runtime')}</th><th>{t('actions')}</th></tr></thead>
+                  <thead><tr><th>{t('name')}</th><th>{t('status')}</th><th>{t('architecture')}</th><th>CPU</th><th>{t('memory')}</th><th>{t('disk')}</th><th>{t('runtime')}</th><th className="actions-header">{t('actions')}</th></tr></thead>
                   <tbody id="instance-rows">
                     {!instances && <tr><td className="empty-state" colSpan={8}>{t(loadError ? 'loadFailed' : 'loadingStatus')}</td></tr>}
                     {instances && filtered.length === 0 && <tr><td className="empty-state" colSpan={8}>{t(query ? 'noMatches' : 'noInstances')}</td></tr>}
                     {filtered.map((instance) => {
                       const action = instance.status === 'Running' ? 'stop' : instance.status === 'Stopped' ? 'start' : null;
+                      const startBlocked = action === 'start' && isIncusRuntime(instance.runtime);
                       const canDelete = instance.status === 'Stopped' || instance.status === 'Broken';
                       return (
                         <tr key={instance.name}>
@@ -338,7 +348,9 @@ export function App() {
                           <td>{bytes(instance.disk, locale)}</td>
                           <td>{typeof instance.runtime === 'string' && instance.runtime || '—'}</td>
                           <td><div className="instance-row-actions">
-                            {action && <button className="row-action" type="button" aria-label={t('actionLabel', { action: t(action), name: instance.name })} disabled={busy} onClick={() => void desktop.perform(action, instance.name)}>{t(action)}</button>}
+                            {action && <button className="row-action" type="button" aria-label={t('actionLabel', { action: t(action), name: instance.name })}
+                              disabled={busy || startBlocked} title={startBlocked ? t('errorRuntimeUnsupported') : undefined}
+                              onClick={() => void desktop.perform(action, instance.name)}>{t(action)}</button>}
                             <button className="row-action" type="button" disabled={busy || !usableProfileName(instance.name) || instance.name === desktop.activeProfile}
                               aria-label={t('actionLabel', { action: t(instance.name === desktop.activeProfile ? 'profileActive' : 'profileUse'), name: instance.name })}
                               onClick={() => void desktop.selectProfile(instance.name)}>{t(instance.name === desktop.activeProfile ? 'profileActive' : 'profileUse')}</button>
@@ -384,22 +396,20 @@ export function App() {
                 loading={!instances && !loadError || resourceAvailable && !containers && !containerError}
                 unavailable={!!loadError || !!containerError || !!instances && !resourceAvailable && !canStartSelected}
                 stopped={!!instances && !canStopSelected && canStartSelected} busy={busy} refresh={desktop.refresh}
-                socketPath={dockerAvailable ? desktop.socketPath : null} containerdProfile={containerd ? desktop.activeProfile : undefined} incus={incus}
-                onOpenImages={() => navigate('images')}
+                socketPath={dockerAvailable ? desktop.socketPath : null} containerdProfile={containerd ? desktop.activeProfile : undefined}
+                requestedContainerId={requestedContainerId} onRequestedContainerHandled={() => setRequestedContainerId(null)}
                 perform={desktop.performContainers} loadImage={desktop.loadContainerImage} bridge={window.desktop} create={desktop.createContainer}
                 openShell={resourceAvailable && window.desktop && terminal.canAdd ? terminal.add : undefined} />
             </div>
-            {page === 'images' && (incus ? <IncusImages key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop}
-              available={resourceAvailable} busy={busy} onScopeLock={setScopeLocked} onContainerChanged={desktop.refresh} /> :
-              <Images key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={resourceAvailable} containerd={containerd}
+            {page === 'images' && <Images key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={resourceAvailable} containerd={containerd}
               loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected}
               busy={busy} onScopeLock={setScopeLocked} runImage={desktop.runImage} pushImage={desktop.pushImage} onContainerChanged={desktop.refresh} hubAccount={hubAccount}
-              onHubSignIn={() => setHubOpen(true)} pullHubImage={desktop.pullHubImage} pullPublicHubImage={desktop.pullPublicHubImage} />)}
-            {volumesVisited && <div hidden={page !== 'volumes'}><Volumes key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={dockerAvailable}
-              visible={page === 'volumes'} loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} busy={busy} onScopeLock={setScopeLocked} /></div>}
-            {page === 'builds' && (incus ? <section className="instances-section"><h1>{t('builds')}</h1><p>{t('incusBuildUnavailable')}</p></section> :
-              <Builds key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} profile={desktop.activeProfile} visible={!settingsOpen}
-                runtime={runtime} available={resourceAvailable} architecture={buildArchitecture} />)}
+              onHubSignIn={() => setHubOpen(true)} pullHubImage={desktop.pullHubImage} pullPublicHubImage={desktop.pullPublicHubImage} />}
+            {volumesVisited && <div hidden={page !== 'volumes'}><Volumes key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={volumesAvailable}
+              containerd={containerd} visible={page === 'volumes'} loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} busy={busy}
+              onScopeLock={setScopeLocked} onOpenContainer={openContainer} /></div>}
+            {page === 'builds' && <Builds key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} profile={desktop.activeProfile} visible={!settingsOpen}
+              runtime={runtime} available={resourceAvailable} architecture={buildArchitecture} />}
           </div>
         </main>
       </div>
@@ -439,10 +449,9 @@ export function App() {
             </label>
             <label className="settings-field"><span>{t('runtime')}</span>
               <select id="profile-runtime" value={profileRuntime} aria-describedby="profile-runtime-hint" onChange={(event) => setProfileRuntime(event.currentTarget.value)}>
-                {colimaRuntimes.map((runtime) => <option key={runtime} value={runtime} disabled={runtime === 'incus' && !incusCreationEnabled}>{runtime}</option>)}
+                {colimaRuntimes.map((item) => <option key={item} value={item}>{item}</option>)}
               </select>
               <small id="profile-runtime-hint">{t('profileRuntimeHint')}</small>
-              {!incusCreationEnabled && <small>{t('incusCreationUnavailable')}</small>}
             </label>
             {profileName && (!validProfileName(profileName) || profileExists) && <p role="alert">{t(profileExists ? 'profileExisting' : 'profileNameInvalid')}</p>}
             <div className="dialog-actions"><button type="button" className="button" onClick={closeInstanceDialog}>{t('cancel')}</button>

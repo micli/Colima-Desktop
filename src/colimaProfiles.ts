@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
-export const colimaRuntimes = ['docker', 'containerd', 'incus'] as const;
+export const colimaRuntimes = ['docker', 'containerd'] as const;
 export type ColimaRuntime = typeof colimaRuntimes[number];
 export const creatableColimaRuntimes = colimaRuntimes;
 export type CreatableColimaRuntime = typeof creatableColimaRuntimes[number];
@@ -23,6 +23,11 @@ export function nerdctlGuestArgs(args: readonly string[]): string[] {
 
 export function isColimaRuntime(value: unknown): value is ColimaRuntime {
   return colimaRuntimes.some((runtime) => runtime === value);
+}
+
+export function isIncusRuntime(value: unknown): boolean {
+  const runtime = typeof value === 'string' && value.endsWith('+k3s') ? value.slice(0, -4) : value;
+  return runtime === 'incus';
 }
 
 export function baseColimaRuntime(value: unknown): ColimaRuntime | undefined {

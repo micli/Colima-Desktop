@@ -13,11 +13,6 @@ if (process.env.FAKE_COLIMA_ERROR) {
   process.stderr.write(process.env.FAKE_COLIMA_ERROR);
   process.exit(1);
 }
-if (args[0] === 'start' && process.env.FAKE_INCUS_REMOTE_FAILURE && fs.existsSync(process.env.FAKE_INCUS_REMOTE_FAILURE)) {
-  fs.unlinkSync(process.env.FAKE_INCUS_REMOTE_FAILURE);
-  process.stderr.write('error starting incus: error running [incus remote add colima-work unix:///fixture/incus.sock], output: EOF\n');
-  process.exit(1);
-}
 if (process.env.FAKE_CONTAINERD_TEST && args[0] === 'nerdctl') {
   const id = 'd'.repeat(64);
   const imageId = `sha256:${'e'.repeat(64)}`;

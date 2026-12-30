@@ -89,13 +89,13 @@ interface Props {
   bridge: DesktopBridge | undefined;
   socketPath: string | null;
   containerdProfile?: string;
-  incus?: boolean;
-  onOpenImages(): void;
+  requestedContainerId?: string | null;
+  onRequestedContainerHandled(): void;
   create(options: ContainerCreateRequest, progress: (stage: ContainerCreateStage) => void): Promise<ColimaResult<ContainerCreateResult>>;
   openShell?: (container: ContainerSummary) => void;
 }
 
-export function Containers({ t, locale, containers, metrics, metricsFailed, loading, unavailable, stopped, busy, visible, refresh, perform, loadImage, bridge, socketPath, containerdProfile, incus, onOpenImages, create, openShell }: Props) {
+export function Containers({ t, locale, containers, metrics, metricsFailed, loading, unavailable, stopped, busy, visible, refresh, perform, loadImage, bridge, socketPath, containerdProfile, requestedContainerId, onRequestedContainerHandled, create, openShell }: Props) {
   const [query, setQuery] = useState('');
   const [namespace, setNamespace] = useState('*');
   const [runningOnly, setRunningOnly] = useState(false);
@@ -111,6 +111,17 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
   const logTrigger = useRef<HTMLButtonElement>(null);
   const [propertiesContainer, setPropertiesContainer] = useState<ContainerSummary | null>(null);
   const propertiesTrigger = useRef<HTMLButtonElement>(null);
+  const handledContainerRequest = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestedContainerId || !containers || handledContainerRequest.current === requestedContainerId) return;
+    handledContainerRequest.current = requestedContainerId;
+    onRequestedContainerHandled();
+    const match = containers.find((container) => container.id === requestedContainerId);
+    if (match) {
+      propertiesTrigger.current = null;
+      setPropertiesContainer(match);
+    }
+  }, [requestedContainerId, containers, onRequestedContainerHandled]);
   const [menu, setMenu] = useState<ActionMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [created, setCreated] = useState<ContainerCreateResult | null>(null);
@@ -263,7 +274,7 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
 
   function header(column: TableColumn, label: string, description = label) {
     const resizeLabel = t('resizeColumn', { column: description });
-    return <th key={column} data-column={column} className={column === 'actions' ? 'actions-column' : undefined} title={description} aria-label={description !== label ? description : undefined}>{label}
+    return <th key={column} data-column={column} className={column === 'actions' ? 'actions-column actions-header' : undefined} title={description} aria-label={description !== label ? description : undefined}>{label}
       <button type="button" className="column-resizer" aria-label={resizeLabel} title={resizeLabel}
         onPointerDown={(event) => startResize(event, column)} onPointerMove={moveResize}
         onPointerUp={() => { resizeRef.current = null; }} onPointerCancel={() => { resizeRef.current = null; }}
@@ -283,8 +294,8 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
         onClick={(event) => setMenu(menu?.key === key ? null : {
           key, anchor: event.currentTarget, targets: targets.map((target) => target.id), containerId: shellTarget?.id
         })}><Icon name="more" /></button>
-      <button className="row-action danger container-action-icon" type="button" disabled={busy || (incus && targets.some((item) => item.state !== 'exited'))}
-        aria-label={t('actionLabel', { action: t('deleteContainer'), name })} title={t(incus && targets.some((item) => item.state !== 'exited') ? 'profileStopBeforeDelete' : 'deleteContainer')}
+      <button className="row-action danger container-action-icon" type="button" disabled={busy}
+        aria-label={t('actionLabel', { action: t('deleteContainer'), name })} title={t('deleteContainer')}
         onClick={() => void run('remove', targets)}><Icon name="trash" /></button>
     </div>;
   }
@@ -294,27 +305,26 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
       <div><h1>{t('containers')}</h1><p>{t('containerDescription')}</p></div>
       <div className="table-tools">
         <button id="create-container" ref={createButton} className="button button-primary" type="button" disabled={busy || loading || stopped || unavailable}
-          onClick={() => { if (incus) onOpenImages(); else { setCreated(null); setCreateOpen(true); } }}>{t('createContainer')}</button>
+          onClick={() => { setCreated(null); setCreateOpen(true); }}>{t('createContainer')}</button>
         <button id="refresh-containers" className="button button-icon" type="button" title={t('refreshContainers')} aria-label={t('refreshContainers')} disabled={busy} onClick={refresh}><Icon name="refresh" /></button>
       </div>
     </div>
     {containerdProfile && <p className="instance-scope-hint">{t('containerdNamespaceHint')}</p>}
-    {incus && <p className="instance-scope-hint">{t('incusScopeHint')}</p>}
     {created && <div className="notice" role="status">{t(created.started ? 'createdStartedContainer' : 'createdContainer', { id: created.id.slice(0, 12) })}</div>}
-    {!incus && <div className="container-overview">
+    <div className="container-overview">
       <div><span>{t('containerCpu')}</span><strong>{cpu === null ? '—' : `${cpu.toFixed(2)}%`} / {metrics ? `${metrics.cpus * 100}%` : '—'}</strong>
         <small>{metrics ? t('cpuAvailable', { count: metrics.cpus }) : metricsFailed ? t('containersUnavailable') : ''}</small></div>
       <div><span>{t('containerMemory')}</span><strong>{memory === null ? '—' : formatBytes(memory, locale)} / {metrics ? formatBytes(metrics.memoryTotal, locale) : '—'}</strong></div>
       <button className="text-button" type="button" onClick={() => setShowCharts(!showCharts)}>{t(showCharts ? 'hideCharts' : 'showCharts')}</button>
-    </div>}
-    {showCharts && !incus && <div className="container-charts">
+    </div>
+    {showCharts && <div className="container-charts">
       <div><span>{t('containerCpu')}</span><Chart values={history.map((sample) => sample.cpu)} max={(metrics?.cpus ?? 1) * 100} label={t('containerCpu')} /></div>
       <div><span>{t('containerMemory')}</span><Chart values={history.map((sample) => sample.memory)} max={metrics?.memoryTotal ?? 1} label={t('containerMemory')} /></div>
       <small>{t('chartDescription')}</small>
     </div>}
     <div className="container-tools">
       <label className="search"><Icon name="search" /><input id="container-search" type="search" placeholder={t('searchContainers')} aria-label={t('searchContainers')} value={query} onChange={(event) => setQuery(event.currentTarget.value)} /></label>
-      {!containerdProfile && !incus && <label className="namespace-picker"><span>{t('namespace')}</span><select id="container-namespace" aria-label={t('namespace')} value={namespace} onChange={(event) => setNamespace(event.currentTarget.value)}>
+      {!containerdProfile && <label className="namespace-picker"><span>{t('namespace')}</span><select id="container-namespace" aria-label={t('namespace')} value={namespace} onChange={(event) => setNamespace(event.currentTarget.value)}>
         <option value="*">{t('allNamespaces')}</option>
         <option value="#none">{t('noNamespace')}</option>
         {namespace !== '*' && namespace !== '#none' && !namespaces.includes(namespace) && <option value={namespace}>{namespace}</option>}
@@ -359,7 +369,7 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
             {columns.includes('id') && <td className="font-mono">{container.id.slice(0, 12)}</td>}
             {columns.includes('image') && <td><button className="text-button image-link" type="button"
               title={[container.image ?? t('imageUntagged'), ...container.imageAliases.filter((tag) => tag !== container.image)].join('\n')}
-              onClick={() => { if (incus) onOpenImages(); else void showImage(container); }}>{container.image ?? t('imageUntagged')}{container.imageAliases.length > 1 ? ` (+${container.imageAliases.length - 1})` : ''}</button></td>}
+              onClick={() => void showImage(container)}>{container.image ?? t('imageUntagged')}{container.imageAliases.length > 1 ? ` (+${container.imageAliases.length - 1})` : ''}</button></td>}
             {columns.includes('status') && <td title={container.status}><span className="status"><span className={`status-dot${container.state === 'running' ? ' running' : ''}`} />{container.status}</span></td>}
             {columns.includes('ports') && <td title={formatPorts(container.ports)}>{formatPorts(container.ports)}</td>}
             {columns.includes('cpu') && <td>{containerCpu(container, metrics)}</td>}
@@ -401,7 +411,7 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
         }}>{t(action)}</button>)}
       {menuContainer && <button type="button" role="menuitem" data-action="shell" disabled={!openShell || menuContainer.state !== 'running'}
         onClick={() => { setMenu(null); openShell?.(menuContainer); }}>{t('terminalOpenShell')}</button>}
-      {menuContainer && !incus && <button type="button" role="menuitem" data-action="logs" disabled={!bridge}
+      {menuContainer && <button type="button" role="menuitem" data-action="logs" disabled={!bridge}
         onClick={() => { logTrigger.current = menu.anchor; setMenu(null); setLogContainer(menuContainer); }}>{t('containerViewLogs')}</button>}
     </div>, document.body)}
     {pendingDelete && <div className="dialog-backdrop" onKeyDown={(event) => dialogKeys(event, () => setPendingDelete(null))}>
@@ -436,7 +446,7 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
       setLogContainer(null);
       window.requestAnimationFrame(() => logTrigger.current?.focus());
     }} />}
-    {propertiesContainer && bridge && <ContainerProperties container={propertiesContainer} bridge={bridge} t={t} busy={busy} incus={incus}
+    {propertiesContainer && bridge && <ContainerProperties container={propertiesContainer} bridge={bridge} t={t} busy={busy}
       onRefresh={refresh} onClose={closeProperties} />}
     {createOpen && <CreateContainer t={t} bridge={bridge} busy={busy} socketPath={socketPath} containerdProfile={containerdProfile} create={create} onClose={closeCreate} onCreated={(result) => {
       setCreated(result);

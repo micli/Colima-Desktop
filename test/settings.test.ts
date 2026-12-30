@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { createSettingsService, newProfileUsesDefaultMirrors } from '../src/main/services/settingsService';
+import { createSettingsService, inheritsIncusRuntime, newProfileUsesDefaultMirrors } from '../src/main/services/settingsService';
 import { defaultRegistryMirrors } from '../src/registryMirrors';
 
 const config = `# Existing Colima configuration
@@ -152,9 +152,22 @@ test('does not accept Docker daemon changes for non-Docker runtimes', async (t) 
   assert.ok(current);
   await assert.rejects(service.save(current.revision, { docker: '{}' }), /does not use the Docker runtime/);
   fs.writeFileSync(file, config.replace('runtime: docker', 'runtime: incus'));
-  const incus = await service.load();
-  assert.ok(incus);
-  await assert.rejects(service.save(incus.revision, { kubernetes: true }), /requires the Docker or containerd runtime/);
+  const leftover = await service.load();
+  assert.equal(leftover?.runtime, 'incus');
+  await assert.rejects(service.save(leftover?.revision ?? 0, { kubernetes: true }), /requires the Docker or containerd runtime/);
+  await assert.rejects(service.save(leftover?.revision ?? 0, { docker: '{}' }), /does not use the Docker runtime/);
+});
+
+test('detects a Colima template that would start Incus and prefers an explicit profile runtime', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-incus-template-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const environment = { COLIMA_HOME: home };
+  fs.mkdirSync(path.join(home, '_templates'), { recursive: true });
+  fs.writeFileSync(path.join(home, '_templates', 'default.yaml'), 'runtime: incus\n');
+  assert.equal(await inheritsIncusRuntime('default', home, environment, 'darwin'), true);
+  fs.mkdirSync(path.join(home, 'default'));
+  fs.writeFileSync(path.join(home, 'default', 'colima.yaml'), 'runtime: docker\n');
+  assert.equal(await inheritsIncusRuntime('default', home, environment, 'darwin'), false);
 });
 
 test('only allows model runner selection for a compatible Colima instance', async (t) => {

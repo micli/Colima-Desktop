@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import type { MenuItemConstructorOptions } from 'electron';
+import { isIncusRuntime } from './colimaProfiles';
 import { translate } from './i18n';
 import type { TranslationKey } from './i18n';
 import type { ColimaAction, ColimaSnapshot } from './types';
@@ -26,7 +27,7 @@ export function trayMenuTemplate(
     { label: translate(locale, 'trayOpen'), click: actions.open },
     { label: translate(locale, 'settings'), click: actions.settings },
     { type: 'separator' },
-    { label: translate(locale, 'startDefault'), enabled: !busy && state.kind === 'ready' && (!instance || instance.status === 'Stopped'), click: () => actions.perform('start') },
+    { label: translate(locale, 'startDefault'), enabled: !busy && state.kind === 'ready' && (!instance || instance.status === 'Stopped') && !isIncusRuntime(instance?.runtime), click: () => actions.perform('start') },
     { label: translate(locale, 'trayStopDefault'), enabled: !busy && state.kind === 'ready' && instance?.status === 'Running', click: () => actions.perform('stop') },
     { type: 'separator' },
     { label: translate(locale, 'menuAbout'), click: actions.about },

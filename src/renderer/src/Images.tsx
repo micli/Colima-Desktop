@@ -298,7 +298,7 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
       <thead><tr>
         <th>{t('name')}</th>
         {columns.filter((column) => visibleColumns.includes(column.id)).map((column) => <th key={column.id}>{t(column.label)}</th>)}
-        <th>{t('actions')}</th>
+        <th className="actions-header">{t('actions')}</th>
       </tr></thead>
       <tbody id="image-rows">
         {(!available || !images || !filtered.length) && <tr><td className="empty-state" colSpan={visibleColumns.length + 2}>

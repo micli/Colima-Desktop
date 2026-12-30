@@ -99,7 +99,7 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
   const [themeError, setThemeError] = useState<LocalizedMessage | null>(null);
   const [snapshot, setSnapshot] = useState<ColimaSnapshot | null>(null);
   const [components, setComponents] = useState<ComponentSnapshot | null>(null);
-  const [runtimeVersion, setRuntimeVersion] = useState<{ profile: string; runtime: 'containerd' | 'incus'; result: ColimaResult<string> } | null>(null);
+  const [runtimeVersion, setRuntimeVersion] = useState<{ profile: string; runtime: 'containerd'; result: ColimaResult<string> } | null>(null);
   const [componentsError, setComponentsError] = useState<LocalizedMessage | null>(null);
   const [loadError, setLoadError] = useState<LocalizedMessage | null>(null);
   const [containers, setContainers] = useState<ContainerSummary[] | null>(null);
@@ -182,13 +182,12 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
       setLoadError(null);
       const selected = current.instances.find((instance) => instance.name === activeProfileRef.current);
       const runtime = selected ? managementRuntime(selected.runtime) : null;
-      if (selected?.status === 'Running' && (runtime === 'containerd' || runtime === 'incus')) {
+      if (selected?.status === 'Running' && runtime === 'containerd') {
         const profile = selected.name;
         const updateVersion = (result: ColimaResult<string>) => {
           if (mountedRef.current && request === requestRef.current) setRuntimeVersion({ profile, runtime, result });
         };
-        const version = runtime === 'incus' ? bridge.incusVersion(profile) : bridge.containerdVersion(profile);
-        void version.then(updateVersion, (error: unknown) => updateVersion({ error: errorMessage(error) }));
+        void bridge.containerdVersion(profile).then(updateVersion, (error: unknown) => updateVersion({ error: errorMessage(error) }));
       } else setRuntimeVersion(null);
       if (selected?.status !== 'Running' || !runtime) {
         setContainers(null);
@@ -212,7 +211,6 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
         setContainerError(errorMessage(error));
         return;
       }
-      if (runtime === 'incus') return;
       try {
         const currentMetrics = unwrap(await bridge.containerMetrics());
         if (!mountedRef.current || request !== requestRef.current) return;

@@ -5,17 +5,11 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import Docker from 'dockerode';
 import { errorDetail } from '../../errors';
-import type { BindMountSummary, VolumeSnapshot } from '../../types';
+import type { BindMountSummary, VolumeContainerRef, VolumeSizeReport, VolumeSnapshot } from '../../types';
+import { isAnonymousVolume, stringLabels, volumeInActiveUse, volumeName } from '../../volumes';
 
 const helperImage = 'busybox:latest';
 const cloneLabel = 'io.colima-desktop.clone';
-
-function volumeName(value: unknown): string {
-  if (typeof value !== 'string' || value.length > 255 || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(value)) {
-    throw new Error('Invalid volume name');
-  }
-  return value;
-}
 
 function mounts(containers: Docker.ContainerInfo[]): Map<string, { inUse: boolean; active: boolean }> {
   const result = new Map<string, { inUse: boolean; active: boolean }>();
@@ -33,26 +27,59 @@ function mounts(containers: Docker.ContainerInfo[]): Map<string, { inUse: boolea
   return result;
 }
 
+function containerIdentity(container: Docker.ContainerInfo): { id: string; name: string; state: string } | null {
+  if (typeof container.Id !== 'string' || !container.Id) return null;
+  const name = Array.isArray(container.Names) && typeof container.Names[0] === 'string'
+    ? container.Names[0].replace(/^\//, '') : '';
+  return { id: container.Id, name: name || container.Id.slice(0, 12), state: typeof container.State === 'string' ? container.State : '' };
+}
+
+function volumeContainers(containers: Docker.ContainerInfo[]): Map<string, VolumeContainerRef[]> {
+  const result = new Map<string, VolumeContainerRef[]>();
+  for (const container of containers) {
+    if (!Array.isArray(container.Mounts)) throw new Error('Docker did not return container mounts');
+    const identity = containerIdentity(container);
+    for (const mount of container.Mounts) {
+      if (mount.Type !== 'volume' || !mount.Name || !identity) continue;
+      const references = result.get(mount.Name) ?? [];
+      references.push({
+        containerId: identity.id, containerName: identity.name, state: identity.state,
+        destination: typeof mount.Destination === 'string' ? mount.Destination : '',
+        readOnly: mount.RW === false
+      });
+      result.set(mount.Name, references);
+    }
+  }
+  return result;
+}
+
 function bindMounts(containers: Docker.ContainerInfo[]): BindMountSummary[] {
   const result: BindMountSummary[] = [];
   for (const container of containers) {
     for (const mount of container.Mounts) {
       if (mount.Type !== 'bind') continue;
-      if (typeof container.Id !== 'string' || !container.Id ||
-          typeof mount.Source !== 'string' || !mount.Source ||
+      const identity = containerIdentity(container);
+      if (!identity || typeof mount.Source !== 'string' || !mount.Source ||
           typeof mount.Destination !== 'string' || !mount.Destination ||
           typeof mount.RW !== 'boolean') {
         throw new Error('Docker did not return complete bind mount details');
       }
-      const name = Array.isArray(container.Names) && typeof container.Names[0] === 'string'
-        ? container.Names[0].replace(/^\//, '') : '';
       result.push({
-        containerId: container.Id, containerName: name || container.Id.slice(0, 12),
+        containerId: identity.id, containerName: identity.name, containerState: identity.state,
         source: mount.Source, destination: mount.Destination, readOnly: !mount.RW
       });
     }
   }
   return result;
+}
+
+function optionalText(value: unknown): string | null {
+  return typeof value === 'string' && value ? value : null;
+}
+
+function driverOptions(value: unknown): Record<string, string> | null {
+  if (value == null) return null;
+  return stringLabels(value);
 }
 
 function isNotFound(error: unknown): boolean {
@@ -78,20 +105,36 @@ export function createVolumeService(socketPath = path.join(os.homedir(), '.colim
     async list(): Promise<VolumeSnapshot> {
       const [result, containers] = await Promise.all([docker.listVolumes(), docker.listContainers({ all: true })]);
       const used = mounts(containers);
+      const references = volumeContainers(containers);
       return {
-        volumes: (result.Volumes ?? []).map((volume) => ({
-          name: volume.Name,
-          driver: volume.Driver,
-          created: 'CreatedAt' in volume && typeof volume.CreatedAt === 'string' ? volume.CreatedAt : null,
-          inUse: used.get(volume.Name)?.inUse ?? false,
-          active: used.get(volume.Name)?.active ?? false
-        })),
+        runtime: 'docker',
+        volumes: (result.Volumes ?? []).map((volume) => {
+          const labels = stringLabels(volume.Labels);
+          const containersUsing = references.get(volume.Name) ?? [];
+          return {
+            name: volume.Name,
+            driver: optionalText(volume.Driver),
+            created: 'CreatedAt' in volume && typeof volume.CreatedAt === 'string' ? volume.CreatedAt : null,
+            inUse: used.get(volume.Name)?.inUse ?? containersUsing.length > 0,
+            active: used.get(volume.Name)?.active ?? volumeInActiveUse(containersUsing.map((item) => item.state)),
+            anonymous: isAnonymousVolume(volume.Name, labels),
+            labels,
+            mountpoint: optionalText(volume.Mountpoint),
+            scope: optionalText(volume.Scope),
+            options: driverOptions(volume.Options),
+            containers: containersUsing
+          };
+        }),
         bindMounts: bindMounts(containers),
         warnings: result.Warnings ?? []
       };
     },
 
-    async sizes(): Promise<Record<string, number | null>> {
+    async create(name: unknown): Promise<void> {
+      await docker.createVolume({ Name: volumeName(name) });
+    },
+
+    async sizes(): Promise<VolumeSizeReport> {
       const result: unknown = await new Promise((resolve, reject) => {
         usageDocker.modem.dial({
           path: '/system/df?',
@@ -119,7 +162,7 @@ export function createVolumeService(socketPath = path.join(os.homedir(), '.colim
         const size = usage && typeof usage === 'object' && 'Size' in usage ? usage.Size : null;
         sizes[volume.Name] = typeof size === 'number' && Number.isFinite(size) && size >= 0 ? size : null;
       }
-      return sizes;
+      return { available: true, sizes };
     },
 
     async remove(name: unknown): Promise<void> {

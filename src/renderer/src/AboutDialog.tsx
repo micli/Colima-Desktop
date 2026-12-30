@@ -66,7 +66,7 @@ export function AboutDialog({ t, onOpenRepository, onClose }: { t: Translate; on
       </ul>
     </section>
     <footer className="dialog-actions about-footer">
-      <button className="button" type="button" onClick={onClose}>{t('close')}</button>
+      <button className="button button-primary" type="button" onClick={onClose}>{t('close')}</button>
     </footer>
   </dialog>;
 }

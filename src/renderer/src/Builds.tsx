@@ -283,7 +283,7 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
               disabled={busy || visible.length === 0} onChange={(event) => setChecked(visible, event.currentTarget.checked)} /></th>
             <th aria-label={t('buildStatus')}></th>
             {columns.filter((column) => visibleColumns.includes(column.id)).map((column) => <th key={column.id}>{t(column.label)}</th>)}
-            <th>{t('actions')}</th>
+            <th className="actions-header">{t('actions')}</th>
           </tr></thead>
           <tbody>
             {loading && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('buildHistoryLoading')}</td></tr>}

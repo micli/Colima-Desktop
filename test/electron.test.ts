@@ -3491,7 +3491,8 @@ test('Electron manages volumes and preserves clone results across navigation', {
   assert.equal(binds.length, 2);
   assert.match(binds[0] ?? '', /\/host\/downloads.*web.*123456789012.*\/data.*Read \/ write/);
   assert.match(binds[1] ?? '', /\/host\/downloads.*worker.*abcdef123456.*\/backup.*Read only/);
-  assert.equal(await window.evaluate<number>("document.querySelectorAll('#bind-mount-rows button, #bind-mount-rows input').length"), 0);
+  assert.equal(await window.evaluate<number>("document.querySelectorAll('#bind-mount-rows button').length"), 2);
+  assert.equal(await window.evaluate<string>("document.querySelector('#bind-mount-rows button')?.getAttribute('aria-label')"), 'Container properties: web');
   assert.equal(await window.evaluate<boolean>("document.querySelector('[aria-label=\"Clone busy\"]').disabled"), true);
   failSizes = true;
   await window.evaluate("document.querySelector('#refresh-volumes').click()");
@@ -3861,79 +3862,6 @@ if (args[0] === 'context') {
   await waitFor(() => window.evaluate<boolean>("document.querySelector('#image-rows')?.textContent.includes('demo/web')"), 'loaded local image');
 });
 
-test('Electron manages an existing local Incus instance without enabling new Incus creation', {
-  skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
-  timeout: 60_000
-}, async (t) => {
-  const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-incus-e2e-'));
-  const colimaHome = path.join(directory, 'colima');
-  const profileDir = path.join(colimaHome, 'default');
-  fs.mkdirSync(profileDir, { recursive: true });
-  const socket = path.join(profileDir, 'incus.sock');
-  let status = 'Running';
-  const requests: string[] = [];
-  const operation = '/1.0/operations/12345678-1234-1234-1234-123456789abc';
-  const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    requests.push(`${req.method} ${url.pathname} ${url.searchParams.get('project')}`);
-    if (req.method === 'PUT' && url.pathname === '/1.0/instances/alpine/state') {
-      let body = '';
-      for await (const chunk of req) body += chunk;
-      status = JSON.parse(body).action === 'stop' ? 'Stopped' : 'Running';
-      res.end(JSON.stringify({ type: 'async', operation }));
-      return;
-    }
-    const container = { name: 'alpine', type: 'container', project: 'default', status,
-      config: { 'image.description': 'Alpine Linux' }, devices: {} };
-    const metadata = url.pathname === '/1.0' ? { environment: { server: 'incus', project: 'default', server_version: '7.1' } }
-      : url.pathname === '/1.0/instances' ? [container] : url.pathname === '/1.0/instances/alpine' ? container
-      : url.pathname === `${operation}/wait` ? { status_code: 200 } : url.pathname === '/1.0/images'
-        ? [{ fingerprint: 'a'.repeat(64), aliases: [{ name: 'alpine-system' }], architecture: 'aarch64',
-          size: 4200, type: 'container', properties: { description: 'Alpine' } }] : null;
-    res.end(JSON.stringify({ type: 'sync', metadata }));
-  });
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
-  const child = spawn(require('electron') as string, [
-    path.join(root, 'test', 'fixtures', 'terminal-entry.cjs'),
-    `--user-data-dir=${path.join(directory, 'app')}`, '--remote-debugging-port=0'
-  ], {
-    cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, HOME: directory, COLIMA_HOME: colimaHome, COLIMA_DESKTOP_ENABLE_INCUS_CREATE: '0',
-      PATH: [path.join(root, 'test', 'fixtures'), process.env.PATH].join(path.delimiter), FAKE_COLIMA_ERROR: '',
-      FAKE_COLIMA_LIST: '{"name":"default","status":"Running","runtime":"incus","arch":"aarch64"}\n' }
-  });
-  let output = '';
-  child.stdout.on('data', (data: Buffer) => { output += data.toString(); });
-  child.stderr.on('data', (data: Buffer) => { output += data.toString(); });
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    await waitForExit(child);
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    fs.rmSync(directory, { recursive: true, force: true });
-  });
-  const window = await connectToWindow(child, () => output);
-  t.after(() => window.socket.close());
-  await waitFor(() => window.evaluate<boolean>("document.querySelector('.sidebar-components')?.textContent.includes('Incus7.1')"), 'Incus server version');
-  await changeLanguage(window, 'en-US');
-  await window.evaluate("document.querySelector('#nav-containers').click()");
-  await waitFor(() => window.evaluate<boolean>("document.querySelector('#container-rows')?.textContent.includes('Alpine Linux')"), 'Incus container list');
-  await window.evaluate("document.querySelector('.container-name-link').click()");
-  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#properties-tab-network')"), 'Incus details');
-  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#properties-save')"), false);
-  await window.evaluate("document.querySelector('.container-properties-dialog .dialog-actions button').click()");
-  await waitFor(() => window.evaluate<boolean>("document.activeElement?.classList.contains('container-name-link')"), 'Incus details focus restored');
-  await openContainerMenu(window, 'alpine');
-  assert.equal(await window.evaluate<boolean>("!!document.querySelector('[data-action=shell]:not(:disabled)') && !document.querySelector('[data-action=logs]')"), true);
-  await window.evaluate("document.querySelector('[data-action=stop]').click()");
-  await waitFor(() => window.evaluate<boolean>("document.querySelector('#container-rows')?.textContent.includes('Stopped')"), 'Incus stop completed');
-  assert.ok(requests.includes(`GET ${operation}/wait default`));
-  await window.evaluate("document.querySelector('#nav-images').click()");
-  await waitFor(() => window.evaluate<boolean>("document.querySelector('#incus-images')?.textContent.includes('alpine-system')"), 'Incus image catalog');
-  await window.evaluate("document.querySelector('#nav-builds').click()");
-  assert.equal(await window.evaluate<boolean>("document.querySelector('main').textContent.includes('Incus does not build Dockerfiles')"), true);
-  assert.equal(await window.evaluate<boolean>("!!document.querySelector('#builds')"), false);
-});
-
 test('Electron isolates local instance data and safely creates and deletes profiles', {
   skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
   timeout: 90_000
@@ -4093,8 +4021,8 @@ test('Electron isolates local instance data and safely creates and deletes profi
   await waitFor(() => window.evaluate<boolean>("!document.querySelector('.operation-dialog')"), 'duplicate creation refresh');
   const runtimeChange = await window.evaluate<{ error: { key: string } }>("window.desktop.perform('start', 'containerd', 'docker')");
   assert.equal(runtimeChange.error.key, 'errorInvalidRuntime');
-  const incusCreate = await window.evaluate<{ error: { key: string } }>("window.desktop.perform('create', 'cannot-create', 'incus')");
-  assert.equal(incusCreate.error.key, 'incusCreationUnavailable');
+  const unsupportedRuntime = await window.evaluate<{ error: { key: string } }>("window.desktop.perform('create', 'cannot-create', 'incus')");
+  assert.equal(unsupportedRuntime.error.key, 'errorInvalidRuntime');
   await chooseContainerMenuAction(window, 'dev-container', 'shell');
   await waitFor(() => fs.existsSync(dockerLog) && fs.readFileSync(dockerLog, 'utf8').includes(path.join(colimaHome, 'dev', 'docker.sock')), 'dev terminal socket');
   await waitFor(() => window.evaluate<boolean>("document.querySelector('.terminal-session-name')?.textContent.includes('dev-container (dev)')"), 'terminal instance label');
@@ -4218,8 +4146,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
   await waitFor(() => window.evaluate<boolean>("!!document.querySelector('[aria-label=\"Current default\"]')"), 'default instance restored');
   await window.evaluate("document.querySelector('#nav-instances').click(); document.querySelector('#create-instance').click()");
   assert.deepEqual(await window.evaluate<string[]>("[...document.querySelector('#profile-runtime').options].map(option => option.value)"),
-    ['docker', 'containerd', 'incus']);
-  assert.equal(await window.evaluate<boolean>("document.querySelector('#profile-runtime option[value=incus]').disabled"), true);
+    ['docker', 'containerd']);
   assert.equal(await window.evaluate<string>("document.querySelector('#profile-runtime').value"), 'docker');
   await window.evaluate(`(() => {
     const input = document.querySelector('#instance-dialog-title').parentElement.querySelector('input');

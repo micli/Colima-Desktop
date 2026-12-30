@@ -171,6 +171,18 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
     previewError = reason;
   }
 
+  async function chooseMountPath(key: number) {
+    if (!bridge) return;
+    setError(null);
+    try {
+      const selected = unwrap(await bridge.chooseDirectory());
+      if (!alive.current || !selected) return;
+      setMounts((current) => current.map((item) => item.key === key ? { ...item, type: 'bind', source: selected } : item));
+    } catch (reason) {
+      if (alive.current) setError(messageFromError(reason));
+    }
+  }
+
   async function copyCommand() {
     setCopyError(null);
     try {
@@ -262,7 +274,7 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
             onClick={(event) => openEntry({ kind: 'port', editing: false, row: { key: nextKey.current++, hostIp: '127.0.0.1', hostPort: '', containerPort: '', protocol: 'tcp' } }, event.currentTarget)}>{t('addPort')}</button></div>
           <small>{t('hostPortHint')}</small>
           <div className="create-entry-table"><table>
-            <thead><tr><th>{t('hostAddress')}</th><th>{t('hostPort')}</th><th>{t('containerPort')}</th><th>{t('protocol')}</th><th>{t('actions')}</th></tr></thead>
+            <thead><tr><th>{t('hostAddress')}</th><th>{t('hostPort')}</th><th>{t('containerPort')}</th><th>{t('protocol')}</th><th className="actions-header">{t('actions')}</th></tr></thead>
             <tbody id="create-port-rows">
               {!ports.length && <tr><td className="empty-state" colSpan={5}>{t('noPortMappings')}</td></tr>}
               {ports.map((port, index) => <tr key={port.key}>
@@ -283,7 +295,7 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
             onClick={(event) => openEntry({ kind: 'environment', editing: false, row: { key: nextKey.current++, name: '', value: '' } }, event.currentTarget)}>{t('addEnvironment')}</button></div>
           <small>{t('environmentHint')}</small>
           <div className="create-entry-table"><table>
-            <thead><tr><th>{t('environmentName')}</th><th>{t('environmentValue')}</th><th>{t('actions')}</th></tr></thead>
+            <thead><tr><th>{t('environmentName')}</th><th>{t('environmentValue')}</th><th className="actions-header">{t('actions')}</th></tr></thead>
             <tbody id="create-environment-rows">
               {!environment.length && <tr><td className="empty-state" colSpan={3}>{t('noEnvironment')}</td></tr>}
               {environment.map((item) => <tr key={item.key}>
@@ -308,7 +320,11 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
               const type = event.currentTarget.value;
               if (type === 'volume' || type === 'bind') setMounts(mounts.map((item) => item.key === mount.key ? { ...item, type } : item));
             }}><option value="volume">{t('namedVolume')}</option><option value="bind">{t('bindMount')}</option></select></label>
-            <label>{t('mountSource')}<input required value={mount.source} onChange={(event) => setMounts(mounts.map((item) => item.key === mount.key ? { ...item, source: event.currentTarget.value } : item))} /></label>
+            <div className="mount-source-field">
+              <label>{t('mountSourcePath')}<input required value={mount.source} onChange={(event) => setMounts(mounts.map((item) => item.key === mount.key ? { ...item, source: event.currentTarget.value } : item))} /></label>
+              <button type="button" className="button button-icon" aria-label={t('chooseMountPath')} title={t('chooseMountPath')}
+                disabled={!bridge} onClick={() => void chooseMountPath(mount.key)}><Icon name="folder" /></button>
+            </div>
             <label>{t('mountTarget')}<input required value={mount.target} onChange={(event) => setMounts(mounts.map((item) => item.key === mount.key ? { ...item, target: event.currentTarget.value } : item))} /></label>
             <label className="create-checkbox"><input type="checkbox" checked={mount.readOnly} onChange={(event) => setMounts(mounts.map((item) => item.key === mount.key ? { ...item, readOnly: event.currentTarget.checked } : item))} />{t('mountReadOnly')}</label>
             <button type="button" className="row-action danger" aria-label={t('removeMount', { number: index + 1 })} onClick={() => setMounts(mounts.filter((item) => item.key !== mount.key))}>×</button>

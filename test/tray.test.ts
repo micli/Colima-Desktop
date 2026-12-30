@@ -37,4 +37,14 @@ test('tray menu reflects the default instance and dispatches its actions', () =>
     assert.equal(menu[6]?.enabled, false);
   }
   assert.equal(trayMenuTemplate('en-US', ready('Running'), true, actions)[6]?.enabled, false);
+  const stoppedIncus = trayMenuTemplate('en-US', {
+    kind: 'ready', snapshot: { instances: [{ name: 'default', status: 'Stopped', runtime: 'incus' }], version: '' }
+  }, false, actions);
+  assert.equal(stoppedIncus[5]?.enabled, false);
+  assert.equal(stoppedIncus[6]?.enabled, false);
+  const runningIncus = trayMenuTemplate('en-US', {
+    kind: 'ready', snapshot: { instances: [{ name: 'default', status: 'Running', runtime: 'incus' }], version: '' }
+  }, false, actions);
+  assert.equal(runningIncus[5]?.enabled, false);
+  assert.equal(runningIncus[6]?.enabled, true);
 });

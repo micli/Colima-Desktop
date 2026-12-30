@@ -34,12 +34,11 @@ function parseDraft(draft: Draft): Pick<ContainerResources, 'cpuShares' | 'memor
   return { cpuShares, memoryBytes };
 }
 
-export function ContainerProperties({ container, bridge, t, busy, incus, onRefresh, onClose }: {
+export function ContainerProperties({ container, bridge, t, busy, onRefresh, onClose }: {
   container: ContainerSummary;
   bridge: DesktopBridge;
   t: Translate;
   busy: boolean;
-  incus?: boolean;
   onRefresh(): void;
   onClose(): void;
 }) {
@@ -219,7 +218,7 @@ export function ContainerProperties({ container, bridge, t, busy, incus, onRefre
   }
 
   const disabled = busy || saving || loading;
-  const visibleTabs = tabs.filter((item) => (resources || item.id !== 'resources') && (!incus || item.id !== 'advanced'));
+  const visibleTabs = tabs.filter((item) => resources || item.id !== 'resources');
   return <>
     <div className="dialog-backdrop" inert={confirmRestart} onKeyDown={(event) => dialogKeys(event, close)}>
       <div className="confirm-dialog create-container-dialog container-properties-dialog" role="dialog" aria-modal="true" aria-labelledby="container-properties-title">

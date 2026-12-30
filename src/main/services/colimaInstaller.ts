@@ -218,7 +218,7 @@ export function createColimaInstaller({
     const dependencies = [
       { formula: 'lima', commands: ['lima', 'limactl'] },
       ...(qemu ? [{ formula: 'qemu', commands: ['qemu-img', qemu] }] : []),
-      ...(runtime === 'containerd' ? [] : [{ formula: runtime, commands: [runtime] }])
+      ...(runtime === 'docker' ? [{ formula: 'docker', commands: ['docker'] }] : [])
     ];
     const missing: string[] = [];
     for (const dependency of dependencies) {

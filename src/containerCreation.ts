@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
-import { dockerHostFlag } from './dockerEndpoint';
+import { dockerHostFlag } from './dockerEndpointShared';
 import type { TranslationKey } from './i18n';
 import type { ContainerCreateRequest } from './types';
 

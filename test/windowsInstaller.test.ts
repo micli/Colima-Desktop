@@ -18,7 +18,9 @@ function commandAt(args: string[], index: number): string {
 }
 
 test('Windows installation uses WSL instead of Homebrew and installs Linux releases', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-windows-installer-'));
+  const directory = process.platform === 'win32'
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'colima-windows-installer-'))
+    : fs.mkdtempSync('C:\\temp\\colima-windows-installer-');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const calls: string[][] = [];
   const downloads: string[] = [];

@@ -89,7 +89,7 @@ While creating, deleting, starting, or stopping instances, installing Colima, cr
 The read-only progress log scrolls to the latest output as it arrives. When Docker supplies byte counts, the dialog also shows the current image layer's download progress.
 No overall percentage is shown when overall progress cannot be determined. The interface refreshes and becomes interactive again when the operation finishes.
 
-The menu bar or system tray shows the default instance status and a stop action, as well as options to open the window, settings, and quit.
+The menu bar or system tray shows the selected instance status and a stop action, as well as options to open the window, settings, and quit. The selected instance is the one the app is using, not necessarily a profile named default.
 Open **About Colima Desktop** from the sidebar, application menu, or tray. The window has tabs for basic information (including the GitHub link), third-party libraries, and the privacy notice.
 Status updates approximately every 30 seconds. Closing the window leaves the app running in the background; quitting does not stop Colima. Linux desktops need system tray support.
 
@@ -429,7 +429,7 @@ npm run package:all
 ```
 
 The default macOS build uses an ad hoc signature and is not notarized. Windows builds are unsigned,
-and Colima installation and the Docker Socket backend do not currently support Windows.
+Windows installs Colima inside WSL and bridges its Docker socket to localhost. macOS and Linux still use the Unix socket directly.
 See the [build and packaging guide](docs/packaging.md) for signing, notarization, GitHub Actions setup,
 and Linux desktop entry instructions.
 

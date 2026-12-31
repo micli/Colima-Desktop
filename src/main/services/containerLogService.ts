@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import Docker from 'dockerode';
 import { ContainerLogHistory, containerLogBoundaryLimit, containerLogPageSize } from '../../containerLogs';
 import type { ContainerLogCursor, ContainerLogEvent, ContainerLogPage } from '../../types';
+import { dockerConnectionOptions, dockerRequestOptions } from '../../dockerEndpoint';
 import { containerId, defaultDockerSocket } from './dockerService';
 import { errorDetail } from '../../errors';
 
@@ -101,7 +102,7 @@ function openLogs(socketPath: string, id: string, options: { follow: boolean; ta
   });
   if (options.until) params.set('until', options.until);
   return new Promise((resolve, reject) => {
-    const request = http.get({ socketPath, path: `/containers/${id}/logs?${params}`, signal }, (response) => {
+    const request = http.get(dockerRequestOptions(socketPath, `/containers/${id}/logs?${params}`, signal), (response) => {
       request.setTimeout(0);
       if (response.statusCode === 200) {
         if (!options.follow) response.setTimeout(30_000, () => response.destroy(new Error('Docker log history timed out')));
@@ -162,7 +163,7 @@ export function createContainerLogService(socket: string | (() => string) = defa
       const open: ContainerLogSource = source ?? (async (options, signal) => {
         const container = containerId(target);
         if (tty === undefined) {
-          const details = await new Docker({ socketPath, timeout: 10_000 }).getContainer(container).inspect({ abortSignal: signal });
+          const details = await new Docker({ ...dockerConnectionOptions(socketPath), timeout: 10_000 }).getContainer(container).inspect({ abortSignal: signal });
           if (typeof details.Config?.Tty !== 'boolean') throw new Error('Container TTY setting is unavailable');
           tty = details.Config.Tty;
         }

@@ -64,6 +64,31 @@ function sessionFor(snapshot?: ColimaSnapshot, deleted: string[] = []) {
   return { session, ...fake, ui, deleted };
 }
 
+test('a Docker bridge replaces the socket only when the session supplies one', async () => {
+  const { session } = sessionFor();
+  const local = await session.selectProfile('default');
+  assert.match(local.socketPath, /[\\/]default[\\/]docker\.sock$/);
+  let closed = 0;
+  const fake = client({ instances: [{ name: 'dev', status: 'Running', runtime: 'docker' }], version: 'test' });
+  const bridged = new DesktopSession(
+    fake.colima as unknown as ReturnType<typeof createColima>,
+    { prepareInstance: async () => undefined } as unknown as ReturnType<typeof createColimaInstaller>,
+    host(),
+    async () => undefined,
+    {
+      connect: async (profile) => ({
+        socketPath: profile === 'default' ? 'tcp://127.0.0.1:2001' : 'tcp://127.0.0.1:2002',
+        close: async () => { closed += 1; }
+      })
+    }
+  );
+  assert.equal((await bridged.selectProfile('default')).socketPath, 'tcp://127.0.0.1:2001');
+  assert.equal((await bridged.selectProfile('dev')).socketPath, 'tcp://127.0.0.1:2002');
+  assert.equal(closed, 1);
+  await bridged.release();
+  assert.equal(closed, 2);
+});
+
 test('the runtime port follows the selected profile and pins an in-flight containerd call', async () => {
   const { session, colima, nerdctl } = sessionFor();
   assert.throws(() => session.resources(), (error: unknown) =>

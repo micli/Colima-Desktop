@@ -16,8 +16,10 @@ npm start
 
 侧边栏显示 Colima 版本。选择 Docker 实例时显示 Buildx；选择运行中的 containerd 实例时显示其服务端版本。
 列出的组件缺失时可使用安装按钮，也可在设置的更新页面手动更新。
-应用检查 Lima 和 Docker CLI，必要时也检查 QEMU；缺少依赖时使用 Homebrew 安装。
-应用不会安装 Homebrew 或使用 sudo。Linux 还需要可用的虚拟化环境；
+应用检查 Lima 和 Docker CLI，必要时也检查 QEMU。macOS 和 Linux 缺少依赖时使用 Homebrew 安装。
+应用不会安装 Homebrew 或使用 sudo。
+Windows 上的 Colima 运行在 WSL 中。安装和随后的 Colima 命令使用默认发行版；若 `COLIMA_WSL_DISTRO` 指定了可安装的发行版，则使用该发行版。客机里的 Docker 套接字会桥接到 Windows 进程。WSL 能转发时使用 `127.0.0.1`，否则使用 WSL 虚拟地址。macOS 和 Linux 仍把 Unix 套接字路径直接交给 Docker。
+Linux 还需要可用的虚拟化环境；
 KVM 加速可能需要硬件虚拟化和当前用户对 `/dev/kvm` 的访问权限。
 macOS 13 及以上的原生架构 VZ 虚拟机不需要 QEMU，
 QEMU 虚拟机或跨架构虚拟机仍需要它。
@@ -45,7 +47,7 @@ Docker 需要 Docker CLI；containerd 使用 `colima nerdctl`，不需要 Docker
 两种运行时都支持日志、指标、Docker Hub 镜像搜索与拉取。点击容器名称可查看属性；containerd 需使用支持相应更新参数的 nerdctl 版本才能编辑资源限制。数据卷页面支持 Docker 和 containerd。
 
 容器属性提供**编辑容器配置**，可修改名称、网络、端口、挂载、环境变量、入口点、命令和工作目录。应用时会停止该容器，并用新的启动配置再次启动，名称保持为所填名称。不会保留备份容器，也不会弹出新容器结果窗口。挂载卷继续使用；只写在容器可写层、未进入卷的数据不会保留。CPU、内存仍可原地修改，并可选择重启。Compose 或 Kubernetes 管理的容器请修改对应的源配置。
-托盘显示默认实例状态，并可停止正在运行的默认实例；关闭窗口后应用继续在后台运行，退出应用不会停止实例。
+托盘显示应用当前正在使用的实例状态，并可停止正在运行的该实例。该实例是当前选择的配置，不一定名为 default。关闭窗口后应用继续在后台运行，退出应用不会停止实例。
 Linux 桌面环境需要支持系统托盘。
 
 ## 管理容器和镜像

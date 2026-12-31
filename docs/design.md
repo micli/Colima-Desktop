@@ -2,7 +2,7 @@
 
 English | [简体中文](design.zh-CN.md)
 
-Colima Desktop is a local graphical interface for Colima. It manages virtual machines through the Colima CLI. Container resources go through a runtime port: Docker uses the selected instance's socket, and containerd uses `colima nerdctl` in that profile's default namespace. Remote connections are not supported.
+Colima Desktop is a local graphical interface for Colima. It manages virtual machines through the Colima CLI. Container resources go through a runtime port: Docker uses the selected instance's socket, and containerd uses `colima nerdctl` in that profile's default namespace. Remote connections are not supported. On Windows the socket stays inside WSL; the main process bridges it to `127.0.0.1` when WSL forwards that listener, and otherwise to the WSL virtual address. It does not change the Unix socket path used on macOS and Linux.
 
 ## Processes and data flow
 
@@ -55,7 +55,7 @@ Build operations and history use an explicit Buildx builder connected to the sel
 Named Docker-context builders use `--context`; the `default` builder and `docker-container` builders use the selected local socket directly.
 The app stores builder preferences per instance and does not modify the Buildx command-line default.
 Containerd builds use the VM's BuildKit and image store. The app keeps a local history per profile, separate from Buildx history.
-The tray displays the default instance status and can stop a running default instance.
+The tray displays the selected instance's status and can stop that instance while it is running. The selected instance is the one the app is connected to, not necessarily the profile named default.
 
 ## Security boundaries
 
@@ -77,7 +77,8 @@ Saving does not restart the instance; reload if another program changes the file
 The application stores language and theme preferences locally; Colima manages instance data.
 
 The installation service stores app-managed Colima and Buildx binaries in the application user-data directory without overwriting system Colima or third-party Buildx plugins.
-System dependencies are installed through Homebrew; the app does not install Homebrew or use sudo.
+On macOS and Linux, system dependencies are installed through Homebrew; the app does not install Homebrew or use sudo.
+On Windows, Colima has no native release, so the Windows installer uses WSL: apt installs QEMU and the Docker CLI inside the selected distribution, and official Linux archives supply Lima and Colima.
 Component updates require a manual action.
 
 ## Development and verification

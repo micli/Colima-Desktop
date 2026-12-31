@@ -54,6 +54,24 @@ test('parses Colima JSON lines and an empty instance list', () => {
   assert.throws(() => parseInstances('{"status":"Running"}'), hasKey('errorInvalidInstance'));
 });
 
+test('Windows commands use the selected distribution and force UTF-8 WSL output', async () => {
+  const result = commandEnvironment({ PATH: 'C:\\Windows', COLIMA_PROFILE: 'dev' }, 'win32');
+  assert.equal(result.PATH, 'C:\\Windows');
+  assert.equal(result.COLIMA_PROFILE, undefined);
+  assert.equal(result.WSL_UTF8, '1');
+
+  const colima = createColima({
+    platform: 'win32',
+    environment: { PATH: 'C:\\Windows', COLIMA_PROFILE: 'other', COLIMA_WSL_DISTRO: 'Ubuntu-26.04' }
+  });
+  const command = await colima.sshCommand('dev', ['true']);
+  assert.equal(command.file, 'wsl.exe');
+  assert.deepEqual(command.args, ['--distribution', 'Ubuntu-26.04', '--', 'colima', 'ssh', '--profile=dev', '--', 'true']);
+  assert.equal(command.env.COLIMA_PROFILE, undefined);
+  assert.equal(command.env.COLIMA_WSL_DISTRO, 'Ubuntu-26.04');
+  assert.equal(command.env.WSL_UTF8, '1');
+});
+
 test('uses the macOS Homebrew paths without filtering by the configured profile', () => {
   const result = commandEnvironment({ PATH: '/usr/bin', COLIMA_PROFILE: 'dev' }, 'darwin');
   assert.equal(result.PATH, '/usr/bin:/opt/homebrew/bin:/usr/local/bin');

@@ -10,6 +10,8 @@ import type { CreatableColimaRuntime } from '../../colimaProfiles';
 import { errorDetail, parseJson } from '../../errors';
 import type { ColimaInstallProgress, ColimaInstallResult } from '../../types';
 import { commandEnvironment } from './colimaService';
+import { createWindowsInstaller, runWindowsCommand } from './windowsInstaller';
+import type { WindowsInstallerOptions } from './windowsInstaller';
 import { configDirectory } from './settingsService';
 
 const execFileAsync = promisify(execFile);
@@ -27,6 +29,7 @@ interface InstallerOptions {
   environment?: NodeJS.ProcessEnv;
   request?: (url: string, init?: RequestInit) => Promise<Response>;
   run?: Runner;
+  download?: WindowsInstallerOptions['download'];
 }
 
 const runCommand: Runner = async (command, args, env, timeout, progress) => {
@@ -208,13 +211,22 @@ export function createColimaInstaller({
   architecture = process.arch,
   environment = process.env,
   request = fetch,
-  run = runCommand
+  run,
+  download
 }: InstallerOptions) {
+  if (platform === 'win32') {
+    return createWindowsInstaller({
+      directory, architecture, environment, run: run ?? runWindowsCommand,
+      download: download ?? ((repository, assetName, destination, progress) =>
+        downloadRelease(repository, assetName, destination, request, progress))
+    });
+  }
+  const execute = run ?? runCommand;
   const env = commandEnvironment(environment, platform);
 
   async function installDependencies(profile: string, runtime: CreatableColimaRuntime, progress: Progress): Promise<void> {
     progress({ stage: 'checking' });
-    const qemu = await requiredQemu(platform, architecture, env, run, profile);
+    const qemu = await requiredQemu(platform, architecture, env, execute, profile);
     const dependencies = [
       { formula: 'lima', commands: ['lima', 'limactl'] },
       ...(qemu ? [{ formula: 'qemu', commands: ['qemu-img', qemu] }] : []),
@@ -224,7 +236,7 @@ export function createColimaInstaller({
     for (const dependency of dependencies) {
       for (const command of dependency.commands) {
         try {
-          await run(command, ['--version'], env, 10_000);
+          await execute(command, ['--version'], env, 10_000);
         } catch (error) {
           if (!isMissing(error)) throw new Error(`Unable to run ${command}: ${errorDetail(error)}`);
           if (!missing.includes(dependency.formula)) missing.push(dependency.formula);
@@ -235,7 +247,7 @@ export function createColimaInstaller({
     progress({ stage: 'dependencies', detail: missing.join(', ') });
     const brewEnv = { ...env, NONINTERACTIVE: '1', HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_CLEANUP: '1' };
     try {
-      await run('brew', ['install', ...missing], brewEnv, 45 * 60_000,
+      await execute('brew', ['install', ...missing], brewEnv, 45 * 60_000,
         (detail) => progress({ stage: 'dependencies', detail }));
     } catch (error) {
       if (isMissing(error)) {
@@ -246,7 +258,7 @@ export function createColimaInstaller({
     for (const dependency of dependencies.filter((item) => missing.includes(item.formula))) {
       for (const command of dependency.commands) {
         try {
-          await run(command, ['--version'], env, 10_000);
+          await execute(command, ['--version'], env, 10_000);
         } catch (error) {
           throw new Error(`Homebrew installed ${dependency.formula}, but ${command} is unavailable: ${errorDetail(error)}`);
         }
@@ -258,7 +270,7 @@ export function createColimaInstaller({
     progress({ stage: 'colima' });
     const version = await downloadRelease('abiosoft/colima', () => asset, file, request,
       (current, total) => progress({ stage: 'colima', current, total }));
-    const downloaded = versionFromOutput(await run(file, ['version'], env, 15_000), 'Colima');
+    const downloaded = versionFromOutput(await execute(file, ['version'], env, 15_000), 'Colima');
     if (downloaded !== version) throw new Error('Downloaded Colima version does not match the release');
     return version;
   }
@@ -300,7 +312,7 @@ export function createColimaInstaller({
       let existingBuildx: string | undefined;
       let existingBuildxError: unknown;
       try {
-        existingBuildx = versionFromOutput(await run('docker', ['buildx', 'version'], env, 15_000), 'Docker Buildx');
+        existingBuildx = versionFromOutput(await execute('docker', ['buildx', 'version'], env, 15_000), 'Docker Buildx');
       } catch (error) {
         existingBuildxError = error;
       }
@@ -318,7 +330,7 @@ export function createColimaInstaller({
           const buildxFile = path.join(temporaryDirectory, 'docker-buildx');
           installedBuildx = await downloadRelease('docker/buildx', (tag) => `buildx-${tag}.${names.buildx}`, buildxFile, request,
             (current, total) => progress({ stage: 'buildx', current, total }));
-          const downloadedVersion = versionFromOutput(await run(buildxFile, ['version'], env, 15_000), 'Docker Buildx');
+          const downloadedVersion = versionFromOutput(await execute(buildxFile, ['version'], env, 15_000), 'Docker Buildx');
           if (downloadedVersion !== installedBuildx) throw new Error('Downloaded Docker Buildx version does not match the release');
           await fs.rename(buildxFile, managedBuildx);
           if (!managedPlugin) {
@@ -327,7 +339,7 @@ export function createColimaInstaller({
           }
         }
         progress({ stage: 'verifying' });
-        const actualBuildx = versionFromOutput(await run('docker', ['buildx', 'version'], env, 15_000), 'Docker Buildx');
+        const actualBuildx = versionFromOutput(await execute('docker', ['buildx', 'version'], env, 15_000), 'Docker Buildx');
         if (!reuseBuildx && actualBuildx !== installedBuildx) {
           throw new Error(`Docker is using Buildx ${actualBuildx} instead of ${installedBuildx}. Check Docker CLI plugin search paths.`);
         }

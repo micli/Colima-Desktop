@@ -11,6 +11,7 @@ import { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import Docker from 'dockerode';
 import { ContainerCreationError, validateContainerCreate, validateContainerPorts, validateHubQuery, validHubRepository, validImageTag } from '../../containerCreation';
+import { dockerCliCommand, dockerConnectionOptions } from '../../dockerEndpoint';
 import { errorDetail } from '../../errors';
 import { taggedImageReference } from '../../imageReferences';
 import { checkedConfiguration, configurationFromInspect, rejectStaticAddresses } from './containerInspect';
@@ -305,8 +306,8 @@ function pushWithDockerCli(socketPath: string, reference: string, progress: (det
   return new Promise((resolve, reject) => {
     const env = commandEnvironment();
     for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH']) delete env[key];
-    const child = spawn('docker', ['--host', `unix://${socketPath}`, 'image', 'push', '--', reference],
-      { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const invocation = dockerCliCommand(socketPath, ['image', 'push', '--', reference], process.platform, env);
+    const child = spawn(invocation.file, invocation.args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let tail = '';
     const flushers = [child.stdout, child.stderr].map((stream) => {
       let pending = '';
@@ -365,9 +366,9 @@ function usage(stats: Docker.ContainerStats, cpus: number): { cpu: number | null
 }
 
 export function createDockerService(socketPath = defaultDockerSocket): DockerRuntime {
-  const docker = new Docker({ socketPath, timeout: 10_000 });
-  const searchDocker = new Docker({ socketPath, timeout: 45_000 });
-  const pullDocker = new Docker({ socketPath, timeout: 300_000 });
+  const docker = new Docker({ ...dockerConnectionOptions(socketPath), timeout: 10_000 });
+  const searchDocker = new Docker({ ...dockerConnectionOptions(socketPath), timeout: 45_000 });
+  const pullDocker = new Docker({ ...dockerConnectionOptions(socketPath), timeout: 300_000 });
 
   async function findLocalImageId(reference: string): Promise<string | null> {
     try {

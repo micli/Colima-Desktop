@@ -16,8 +16,9 @@ npm start
 
 The sidebar shows the Colima version, Buildx for Docker instances, and the server version for the selected running containerd instance. Use the install button if a listed component is missing, or update components from the Updates settings page.
 Select **About** below the Colima Desktop version in the sidebar for application information.
-The app checks for Lima and the Docker CLI, and for QEMU when required. Missing dependencies are installed through Homebrew.
+The app checks for Lima and the Docker CLI, and for QEMU when required. On macOS and Linux, missing dependencies are installed through Homebrew.
 The app does not install Homebrew or use sudo.
+On Windows, Colima runs inside WSL. Installation and later Colima commands use the default distribution, or `COLIMA_WSL_DISTRO` when that variable names an existing or installable distribution. The guest Docker socket is bridged to the Windows process. The bridge uses `127.0.0.1` when WSL forwards it, and otherwise the WSL virtual address. macOS and Linux still pass the Unix socket path directly to Docker.
 Linux also needs a working virtualization environment; KVM acceleration may require hardware virtualization and user access to `/dev/kvm`.
 Native-architecture VZ virtual machines on macOS 13 or later do not require QEMU, but QEMU VMs and cross-architecture VMs do.
 
@@ -38,7 +39,7 @@ The selection returns to `default` when the application restarts. Switching inst
 The Containers, Images, Volumes, and Builds pages support Docker and containerd. Containerd operations use the selected instance's `default` namespace; they do not include Kubernetes's `k8s.io` namespace. Both runtimes support logs, metrics, and Docker Hub image search and pulls. Select a container name to view its properties; editing resource limits on containerd requires a nerdctl version that supports the update flags.
 
 Container properties has **Edit container configuration** for the name, network, published ports, mounts, environment, entrypoint, command, and working directory. Applying stops that container and starts it again with the new startup settings under the name you enter. No backup container is kept, and no extra result dialog is shown. Mounted volumes are reused; data that was only in the container writable layer is not kept. CPU and memory can still be updated in place, with an optional restart. Change Compose or Kubernetes containers in their source configuration instead.
-The tray shows the default instance status and can stop a running default instance. Closing the window leaves the app running in the background; quitting does not stop Colima.
+The tray shows the status of the instance the app is currently using, and can stop that instance while it is running. That instance is the selected profile, not necessarily one named default. Closing the window leaves the app running in the background; quitting does not stop Colima.
 Linux desktop environments need system tray support.
 
 ## Manage containers and images

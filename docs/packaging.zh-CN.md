@@ -27,7 +27,7 @@ npm run package:windows
 
 * macOS 产物是目录中的 `Colima Desktop.app`。默认只有临时签名，未经公证，不适合直接分发
 * Linux 产物包含 `colima-desktop` 可执行文件、PNG 图标和桌面入口
-* Windows 产物包含可执行文件和 ICO 图标，但未签名，且 Colima 安装和 Docker Socket 后端尚不支持 Windows
+* Windows 产物包含可执行文件和 ICO 图标，但未签名。Colima 通过 WSL 安装；Docker API 经本机回环桥接到客机套接字
 
 Linux 桌面入口中的 `Exec` 和 `Icon` 是打包时的绝对路径。下载或移动应用后，
 先将这两个路径更新为实际路径，再把 `io.github.micli.colimadesktop.desktop`

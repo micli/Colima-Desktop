@@ -27,7 +27,7 @@ without overwriting previous builds. The final `Packaged application` message gi
 
 * The macOS output contains `Colima Desktop.app`. Its default ad hoc signature is not notarized or suitable for direct distribution
 * The Linux output contains the `colima-desktop` executable, PNG icon, and desktop entry
-* The Windows output contains an executable and ICO icon, but is unsigned; Colima installation and the Docker Socket backend do not currently support Windows
+* The Windows output contains an executable and ICO icon, but is unsigned. Colima installation uses WSL, and Docker API calls use a localhost bridge to the guest socket
 
 The Linux desktop entry's `Exec` and `Icon` values are absolute paths from packaging time.
 After downloading or moving the app, update both paths before copying

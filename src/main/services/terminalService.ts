@@ -7,6 +7,8 @@ import { spawn } from 'node-pty';
 import type { IPty } from 'node-pty';
 import { terminalSessionLimit } from '../../types';
 import type { TerminalEvent, TerminalSize } from '../../types';
+import { dockerCliCommand } from '../../dockerEndpoint';
+import { windowsProcessEnvironment } from '../../platform';
 import { commandEnvironment } from './colimaService';
 import { containerId, defaultDockerSocket } from './dockerService';
 
@@ -46,11 +48,8 @@ function launch(target: unknown, socketPath: string, containerCommand?: Terminal
       delete env.DOCKER_CONTEXT;
       delete env.DOCKER_TLS;
       delete env.DOCKER_TLS_VERIFY;
-      return {
-        file: 'docker',
-        args: ['--host', `unix://${socketPath}`, 'exec', '-it', containerId(target.containerId), '/bin/sh'],
-        env
-      };
+      const invocation = dockerCliCommand(socketPath, ['exec', '-it', containerId(target.containerId), '/bin/sh'], process.platform, env);
+      return { file: invocation.file, args: invocation.args, env: invocation.file === 'docker' ? env : windowsProcessEnvironment(env) };
     }
   }
   throw new Error('Invalid terminal target');

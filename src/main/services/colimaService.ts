@@ -11,6 +11,7 @@ import { errorDetail, parseJson } from '../../errors';
 import { createResourceFlags, isCreatableColimaRuntime, nerdctlArgs, nerdctlGuestArgs, normalizeCreateResources, usableProfileName, validProfileName } from '../../colimaProfiles';
 import type { ColimaCreateResources, CreatableColimaRuntime } from '../../colimaProfiles';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
+import { desktopPlatform, joinPathEntries, hostCommand, windowsProcessEnvironment } from '../../platform';
 import { hostCapacity } from './settingsService';
 import type { ColimaAction, ColimaInstance, ColimaSnapshot, ComponentSnapshot, ComponentStatus } from '../../types';
 
@@ -79,11 +80,14 @@ export function commandEnvironment(
 ): NodeJS.ProcessEnv {
   const env = { ...environment };
   delete env.COLIMA_PROFILE;
-  if (platform === 'darwin') {
-    env.PATH = [env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(path.delimiter);
-  } else if (platform === 'linux') {
-    env.PATH = [env.PATH, '/home/linuxbrew/.linuxbrew/bin',
-      env.HOME && path.join(env.HOME, '.linuxbrew/bin')].filter(Boolean).join(path.delimiter);
+  const target = desktopPlatform(platform);
+  if (target === 'darwin') {
+    env.PATH = joinPathEntries(target, [env.PATH, '/opt/homebrew/bin', '/usr/local/bin']);
+  } else if (target === 'linux') {
+    env.PATH = joinPathEntries(target, [env.PATH, '/home/linuxbrew/.linuxbrew/bin',
+      env.HOME && path.posix.join(env.HOME, '.linuxbrew/bin')]);
+  } else {
+    return windowsProcessEnvironment(env);
   }
   return env;
 }
@@ -134,7 +138,8 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
     let inputResult: Promise<Error | undefined> | undefined;
     let killedForInput = false;
     try {
-      const command = execFileAsync(await resolveExecutable(), args, {
+      const invocation = hostCommand(platform, await resolveExecutable(), args, commandEnv);
+      const command = execFileAsync(invocation.file, invocation.args, {
         env: commandEnv,
         encoding: 'utf8',
         timeout,
@@ -213,7 +218,8 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
   async function components(): Promise<ComponentSnapshot> {
     async function buildxVersion(): Promise<ComponentStatus> {
       try {
-        const { stdout } = await execFileAsync(dockerExecutable, ['buildx', 'version'], {
+        const buildx = hostCommand(platform, dockerExecutable, ['buildx', 'version'], env);
+        const { stdout } = await execFileAsync(buildx.file, buildx.args, {
           env, encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024, windowsHide: true
         });
         const version = stdout.match(/^(?:github\.com\/docker\/buildx|docker buildx)\s+(\S+)/im)?.[1];
@@ -264,7 +270,8 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
       }
     },
     async nerdctlCommand(profile: string, args: string[]) {
-      return { file: await resolveExecutable(), args: nerdctlArgs(profile, args), env: guestEnv };
+      const invocation = hostCommand(platform, await resolveExecutable(), nerdctlArgs(profile, args), guestEnv);
+      return { file: invocation.file, args: invocation.args, env: guestEnv };
     },
     async nerdctlAuthenticated(profile: string, args: string[], credentials: { username: string; password: string },
       progress?: (line: string) => void) {
@@ -282,7 +289,8 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
     },
     ssh: (profile: string, args: string[]) => run(['ssh', `--profile=${profile}`, '--', ...args], 15_000, undefined, guestEnv),
     async sshCommand(profile: string, args: string[]) {
-      return { file: await resolveExecutable(), args: ['ssh', `--profile=${profile}`, '--', ...args], env: guestEnv };
+      const invocation = hostCommand(platform, await resolveExecutable(), ['ssh', `--profile=${profile}`, '--', ...args], guestEnv);
+      return { file: invocation.file, args: invocation.args, env: guestEnv };
     },
     async snapshot(): Promise<ColimaSnapshot> {
       const [output, version] = await Promise.all([

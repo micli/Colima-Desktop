@@ -31,8 +31,9 @@ interface ShellServices {
 
 /**
  * Window, menu, and tray. This module owns how the app is shown. It does not
- * decide which Colima profile is selected; it reads that from DesktopSession
- * only to disable tray actions while an exclusive operation is running.
+ * decide which Colima profile is selected; it reads that from DesktopSession.
+ * Tray status and stop follow that profile, and stay disabled while an
+ * exclusive operation is running.
  *
  * A tray refresh captures a request number. Starting or finishing a Colima
  * action invalidates that number so a slow snapshot cannot paint over the
@@ -80,7 +81,7 @@ export function createApplicationShell(services: ShellServices) {
       about: () => openWindow('about'),
       perform: (action) => { void services.performTrayAction(action); },
       quit: () => app.quit()
-    })));
+    }, services.session.profile)));
   }
 
   async function refreshTray(): Promise<void> {
@@ -215,7 +216,7 @@ export type ApplicationShell = ReturnType<typeof createApplicationShell>;
 
 /** Tray actions report a localized dialog instead of an IPC result. */
 export function performTrayAction(session: DesktopSession, shell: ApplicationShell, action: ColimaAction): Promise<void> {
-  return respond(() => session.perform(action, 'default')).then((result) => {
+  return respond(() => session.perform(action, session.profile)).then((result) => {
     if (result.error) {
       dialog.showErrorBox('Colima Desktop', translate(shell.locale(), result.error.key, result.error.parameters));
     }

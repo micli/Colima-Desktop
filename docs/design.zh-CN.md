@@ -3,7 +3,7 @@
 [English](design.md) | 简体中文
 
 Colima Desktop 是运行在本机的 Colima 图形界面。它通过 Colima CLI 管理虚拟机。
-容器资源走运行时端口：Docker 使用所选实例的 Socket，containerd 使用该配置档默认命名空间中的 `colima nerdctl`。不提供远程连接。
+容器资源走运行时端口：Docker 使用所选实例的 Socket，containerd 使用该配置档默认命名空间中的 `colima nerdctl`。不提供远程连接。在 Windows 上，套接字留在 WSL 中；主进程在 WSL 能转发时把它桥接到 `127.0.0.1`，否则桥接到 WSL 虚拟地址，不改变 macOS 和 Linux 使用的 Unix 套接字路径。
 
 ## 进程与数据流
 
@@ -58,7 +58,7 @@ containerd 日志会话通过虚拟机内的 `nerdctl logs` 跟随输出。读�
 命名 Docker 上下文的构建器使用 `--context`；`default` 和 `docker-container` 构建器直接使用所选实例的 Docker Socket。
 构建器偏好按实例保存，不修改 Buildx 命令行默认值。
 containerd 构建使用虚拟机内的 BuildKit 和镜像库。应用按实例保存本地构建历史，与 Buildx 历史分开。
-托盘显示默认实例状态，并可停止正在运行的默认实例。
+托盘显示当前实例的状态，并可停止正在运行的该实例。当前实例是应用正在连接和操作的配置，不一定名为 default。
 
 ## 安全边界
 
@@ -81,7 +81,8 @@ Colima 设置服务读取所选实例的配置文件，校验修改并保留其�
 
 安装服务将应用管理的 Colima 和 Buildx 保存到应用用户数据目录，
 不会覆盖系统 Colima 或第三方 Buildx 插件。
-系统依赖通过 Homebrew 安装，应用不自动安装 Homebrew，也不使用 sudo。
+macOS 和 Linux 的系统依赖通过 Homebrew 安装，应用不自动安装 Homebrew，也不使用 sudo。
+Windows 没有原生 Colima 发布包，因此 Windows 安装器使用 WSL：在所选发行版内用 apt 安装 QEMU 和 Docker CLI，并用官方 Linux 归档安装 Lima 和 Colima。
 组件更新需要用户手动触发。
 
 ## 开发验证

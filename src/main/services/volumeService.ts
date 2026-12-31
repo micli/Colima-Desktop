@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import Docker from 'dockerode';
+import { dockerConnectionOptions } from '../../dockerEndpoint';
 import { errorDetail } from '../../errors';
 import type { DockerVolumeRuntime } from '../runtime/contracts';
 import type { BindMountSummary, VolumeContainerRef, VolumeSizeReport, VolumeSnapshot } from '../../types';
@@ -98,8 +99,8 @@ function creationTime(volume: Docker.VolumeInspectInfo): string {
 }
 
 export function createVolumeService(socketPath = path.join(os.homedir(), '.colima', 'default', 'docker.sock')): DockerVolumeRuntime {
-  const docker = new Docker({ socketPath, timeout: 10_000 });
-  const usageDocker = new Docker({ socketPath, timeout: 120_000 });
+  const docker = new Docker({ ...dockerConnectionOptions(socketPath), timeout: 10_000 });
+  const usageDocker = new Docker({ ...dockerConnectionOptions(socketPath), timeout: 120_000 });
 
   async function currentMounts() {
     return mounts(await docker.listContainers({ all: true }));
@@ -196,7 +197,7 @@ export function createVolumeService(socketPath = path.join(os.homedir(), '.colim
         throw error;
       }
 
-      const copier = new Docker({ socketPath, timeout: 120_000 });
+      const copier = new Docker({ ...dockerConnectionOptions(socketPath), timeout: 120_000 });
       const token = randomUUID();
       const helpers: Docker.Container[] = [];
       let destinationAttempted = false;

@@ -15,6 +15,7 @@ import { createContainerLogService } from './services/containerLogService';
 import { errorDetail } from '../errors';
 import { resolveLocale, translate } from '../i18n';
 import { acquireSingleInstanceLock } from '../single-instance';
+import { createWslDockerBridge } from './services/wslDockerBridge';
 import { DesktopSession } from './session';
 import type { SessionHost } from './session';
 import { createApplicationShell, performTrayAction } from './shell/application';
@@ -78,7 +79,8 @@ if (lockError !== null) {
     reloadTray: () => shell.reloadTray(),
     reportMirrorFailure: (detail) => shell.reportMirrorFailure(detail)
   };
-  session = new DesktopSession(colima, installer, host, (profile) => containerdBuilds.clear(profile));
+  session = new DesktopSession(colima, installer, host, (profile) => containerdBuilds.clear(profile),
+    process.platform === 'win32' ? createWslDockerBridge() : undefined);
   const quitHandler = createQuitHandler({
     enabled: () => stopOnQuitEnabled(() => desktopPreferences.getStopOnQuit()),
     busy: () => session.actionInProgress,
@@ -142,6 +144,7 @@ if (lockError !== null) {
   app.on('before-quit', (event) => {
     if (quitHandler.handle(event)) return;
     shell.stopTrayTimer();
+    void session.release();
   });
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin' && !shell.hasTray()) app.quit();

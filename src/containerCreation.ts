@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+import { dockerHostFlag } from './dockerEndpoint';
 import type { TranslationKey } from './i18n';
 import type { ContainerCreateRequest } from './types';
 
@@ -139,7 +140,7 @@ export function containerCreateArguments(request: ContainerCreateRequest): { ima
 
 export function containerCreateCommand(request: ContainerCreateRequest, socketPath?: string, containerdProfile?: string): string {
   const cli = containerdProfile ? ['colima', ...nerdctlArgs(containerdProfile, [])].map(shellQuote).join(' ')
-    : socketPath ? `docker --host ${shellQuote(`unix://${socketPath}`)}` : 'docker --host "unix://$HOME/.colima/default/docker.sock"';
+    : socketPath ? `docker --host ${shellQuote(dockerHostFlag(socketPath))}` : 'docker --host "unix://$HOME/.colima/default/docker.sock"';
   const { image, options } = containerCreateArguments(request);
   const lines = [`${cli} ${request.start ? 'run --detach' : 'create'} --pull=never`];
   lines.push(...options.map((args) => `  ${args.map(shellQuote).join(' ')}`));

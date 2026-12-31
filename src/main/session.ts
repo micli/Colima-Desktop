@@ -8,6 +8,7 @@ import { createVolumeService } from './services/volumeService';
 import { createContainerdVolumeService } from './services/containerdVolumeService';
 import { createContainerdService } from './services/containerdService';
 import { configDirectory, createSettingsService, inheritsIncusRuntime, newProfileUsesDefaultMirrors } from './services/settingsService';
+import type { DockerBridge } from '../dockerEndpoint';
 import { errorDetail } from '../errors';
 import { isIncusRuntime, managementRuntime, usableProfileName } from '../colimaProfiles';
 import type { CreatableColimaRuntime } from '../colimaProfiles';
@@ -66,14 +67,48 @@ export class DesktopSession {
   private mirrorQueue: Promise<void> = Promise.resolve();
   private readonly reportedMirrorErrors = new Map<string, string>();
 
+  private dockerBridgeClose: (() => Promise<void>) | null = null;
+
   constructor(
     private readonly colima: ColimaClient,
     private readonly installer: ColimaInstaller,
     private readonly host: SessionHost,
-    private readonly onProfileDeleted: (profile: string) => Promise<void>
+    private readonly onProfileDeleted: (profile: string) => Promise<void>,
+    private readonly dockerBridge?: DockerBridge
   ) {}
 
-  /** Docker socket client for the selected profile. Replaced only by selectProfile. */
+  /** Closes a Windows Docker bridge. Unix sessions have nothing to release. */
+  async release(): Promise<void> {
+    const close = this.dockerBridgeClose;
+    this.dockerBridgeClose = null;
+    await close?.();
+  }
+
+  private async attachDocker(profile: string): Promise<string> {
+    const directory = await configDirectory(os.homedir(), process.env, process.platform);
+    let socketPath = path.join(directory, profile, 'docker.sock');
+    if (!this.dockerBridge) return socketPath;
+    let connected: Awaited<ReturnType<DockerBridge['connect']>>;
+    try {
+      connected = await this.dockerBridge.connect(profile);
+    } catch (error) {
+      if (error instanceof ColimaError) throw error;
+      throw new ColimaError('errorCommand', { detail: errorDetail(error) });
+    }
+    if (!connected) {
+      const previous = this.dockerBridgeClose;
+      this.dockerBridgeClose = null;
+      await previous?.();
+      return socketPath;
+    }
+    const previous = this.dockerBridgeClose;
+    this.dockerBridgeClose = connected.close;
+    socketPath = connected.socketPath;
+    await previous?.();
+    return socketPath;
+  }
+
+  /** Docker socket client for the selected profile. Replaced when the profile or its bridge changes. */
   get docker(): DockerRuntime {
     return this.dockerService;
   }
@@ -245,6 +280,12 @@ export class DesktopSession {
       await this.colima.perform(validated.action, validated.profile, {
         progress, mirrors, runtime: validated.runtime, resources: validated.resources
       });
+      if ((validated.action === 'start' || validated.action === 'create') && validated.profile === this.profile) {
+        const socketPath = await this.attachDocker(validated.profile);
+        this.socketPath = socketPath;
+        this.dockerService = createDockerService(socketPath);
+        this.volumeService = createVolumeService(socketPath);
+      }
       if (validated.action === 'delete') await this.onProfileDeleted(validated.profile);
       if (configureAfterStart) {
         try {
@@ -281,16 +322,15 @@ export class DesktopSession {
       await this.mirrorsReady;
       const instance = profile === 'default' ? undefined : (await this.colima.snapshot()).instances.find((item) => item.name === profile);
       if (profile !== 'default' && !instance) throw new ColimaError('errorProfileMissing');
-      const directory = await configDirectory(os.homedir(), process.env, process.platform);
-      const socketPath = path.join(directory, profile, 'docker.sock');
-      const nextDocker = createDockerService(socketPath);
-      const nextVolumes = createVolumeService(socketPath);
-      const nextSettings = createSettingsService({ profile });
       try {
         await this.initializeProfileMirrors(profile);
       } catch (error) {
         throw new ColimaError('errorDefaultMirrors', { detail: errorDetail(error) });
       }
+      const socketPath = await this.attachDocker(profile);
+      const nextDocker = createDockerService(socketPath);
+      const nextVolumes = createVolumeService(socketPath);
+      const nextSettings = createSettingsService({ profile });
       this.profile = profile;
       this.runtime = instance ? managementRuntime(instance.runtime) : this.defaultRuntime;
       this.socketPath = socketPath;

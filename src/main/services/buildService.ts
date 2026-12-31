@@ -9,6 +9,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ImageInfo } from 'dockerode';
 import { validBuildArguments } from '../../buildArguments';
+import { dockerProcess, parseLoopbackDockerEndpoint } from '../../dockerEndpoint';
 import { errorDetail, parseJson } from '../../errors';
 import { buildLogLimit } from '../../types';
 import type { BuildBuilder, BuildBuilderSelection, BuildHistorySnapshot, BuildMode, BuildRecord, BuildSource } from '../../types';
@@ -38,8 +39,10 @@ export async function dockerfileSource(file: string): Promise<BuildSource> {
 export function streamBuild(args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void,
   command?: BuildCommand): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command?.file ?? 'docker', args, {
-      cwd, env: command?.env ?? commandEnvironment(), signal, stdio: ['ignore', 'pipe', 'pipe']
+    const env = command?.env ?? commandEnvironment();
+    const launched = command ? { file: command.file, args, env } : dockerProcess(args, process.platform, env);
+    const child = spawn(launched.file, launched.args, {
+      cwd, env: launched.env, signal, stdio: ['ignore', 'pipe', 'pipe']
     });
     let pending = '';
     let tail = '';
@@ -137,6 +140,7 @@ function jsonLines(output: string): Record<string, unknown>[] {
 }
 
 function socketArgs(socket: string): string[] {
+  if (parseLoopbackDockerEndpoint(socket)) return ['--host', socket];
   if (!path.isAbsolute(socket)) throw new Error('Invalid Colima Docker socket path');
   return ['--host', `unix://${socket}`];
 }
@@ -330,11 +334,13 @@ async function addBuildImages(records: BuildRecord[], builder: string, runner: C
 
 export function createBuildService(
   runner: CommandRunner = async (args, signal) => {
-    const { stdout } = await executeFile('docker', args, {
+    const env = commandEnvironment();
+    const invocation = dockerProcess(args, process.platform, env);
+    const { stdout } = await executeFile(invocation.file, invocation.args, {
       encoding: 'utf8',
       timeout: 15_000,
       maxBuffer: 4 * 1024 * 1024,
-      env: commandEnvironment(),
+      env: invocation.env,
       signal
     });
     return stdout;

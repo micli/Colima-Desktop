@@ -46,3 +46,46 @@ test('tray menu reflects the default instance and can stop it', () => {
   }, false, actions);
   assert.equal(runningIncus[5]?.enabled, true);
 });
+
+test('tray menu follows the selected instance rather than a profile named default', () => {
+  const calls: string[] = [];
+  const actions = {
+    open: () => calls.push('open'),
+    settings: () => calls.push('settings'),
+    about: () => calls.push('about'),
+    perform: (action: ColimaAction) => calls.push(action),
+    quit: () => calls.push('quit')
+  };
+  const running: TrayState = {
+    kind: 'ready',
+    snapshot: {
+      instances: [
+        { name: 'windows-containerd', status: 'Running' },
+        { name: 'windows-validation', status: 'Running' }
+      ],
+      version: ''
+    }
+  };
+  const selected = trayMenuTemplate('zh-CN', running, false, actions, 'windows-validation');
+  assert.equal(selected[0]?.label, '默认实例: windows-validation · 运行中');
+  assert.equal(selected[5]?.label, '停止默认实例');
+  assert.equal(selected[5]?.enabled, true);
+  selected[5]?.click?.({} as never, {} as never, {} as never);
+  assert.deepEqual(calls, ['stop']);
+
+  const stopped = trayMenuTemplate('en-US', {
+    kind: 'ready',
+    snapshot: {
+      instances: [
+        { name: 'windows-validation', status: 'Stopped' },
+        { name: 'windows-containerd', status: 'Running' }
+      ],
+      version: ''
+    }
+  }, false, actions, 'windows-validation');
+  assert.equal(stopped[0]?.label, 'Default instance: windows-validation · Stopped');
+  assert.equal(stopped[5]?.enabled, false);
+  assert.equal(trayMenuTemplate('zh-CN', running, true, actions, 'windows-validation')[5]?.enabled, false);
+  assert.equal(trayMenuTemplate('zh-CN', { kind: 'loading' }, false, actions, 'windows-validation')[0]?.label,
+    '默认实例: windows-validation · 正在读取 Colima 状态…');
+});

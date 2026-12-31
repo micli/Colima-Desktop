@@ -330,7 +330,7 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
           {!!warnings.length && <div className="create-error" role="alert">{t('containerPropertiesWarnings', { detail: warnings.join('; ') })}</div>}
           <div className="dialog-actions">
             {(needsReload || !details && !loading) && <button id="properties-reload" type="button" className="button" disabled={disabled} onClick={reload}>{t('containerPropertiesReload')}</button>}
-            <button ref={closeButton} type="button" className="button" autoFocus disabled={saving} onClick={close}>{t('close')}</button>
+            <button ref={closeButton} type="button" className={!needsReload && !details && loading ? 'button button-primary' : 'button'} autoFocus disabled={saving} onClick={close}>{t('close')}</button>
             {details && <button id="properties-edit-configuration" type="button" className="button" disabled={disabled || needsReload}
               onClick={() => void openEditor()}>{t('editContainerConfiguration')}</button>}
             {resources && <button id="properties-save" type="submit" className="button button-primary" disabled={disabled || needsReload || !dirty}>{t('saveEntry')}</button>}

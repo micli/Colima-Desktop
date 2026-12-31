@@ -392,7 +392,7 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
           </>}
           <h3>{t('volumeLabels')}</h3>
           {Object.keys(dialog.volume.labels).length ? <ul>{Object.entries(dialog.volume.labels).map(([key, value]) => <li key={key}><code>{key}={value}</code></li>)}</ul> : <p>{t('volumeNoLabels')}</p>}
-          <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('close')}</button></div>
+          <div className="dialog-actions"><button type="button" className="button button-primary" autoFocus onClick={closeDialog}>{t('close')}</button></div>
         </>}
         {dialog.kind === 'create' && <form onSubmit={(event) => { event.preventDefault(); void perform(dialog); }}>
           <h2 id="volume-dialog-title">{t('createVolumeTitle')}</h2>

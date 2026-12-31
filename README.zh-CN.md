@@ -101,7 +101,7 @@ KVM 加速可能需要启用硬件虚拟化并授予当前用户 `/dev/kvm` 的�
 只读进度日志会随新消息自动滚动到最新一行；Docker 提供字节数时，窗口还会显示当前镜像层的下载进度。
 无法确定整体进度时不会显示整体百分比。操作结束后，界面会刷新并恢复交互。
 
-菜单栏或系统托盘提供当前实例状态和停止操作，以及打开窗口、设置和退出应用的入口。当前实例是应用正在使用的配置，不一定名为 default。
+系统托盘显示当前实例状态，并可打开窗口、设置、关于或退出应用。当前实例是应用正在使用的配置，不一定名为 default。实例的启动和停止在实例页面操作。
 从侧栏、应用菜单或系统托盘可打开“关于 Colima Desktop”窗口。窗口分为基本信息（含 GitHub 链接）、第三方库和隐私声明三个标签页。
 状态约每 30 秒更新一次。标题栏关闭按钮只隐藏窗口；托盘中的“打开 Colima Desktop”会显示同一个窗口。退出应用不会停止 Colima 实例。
 Linux 桌面环境需要支持系统托盘。
@@ -458,7 +458,7 @@ npm run package
 npm run package:all
 ```
 
-默认 macOS 构建使用临时签名且未经公证。GitHub Actions 上的 Windows 构建未签名，并包含 Visual Studio VC++ 运行库 DLL。
+已发布的 macOS 构建使用 Developer ID 签名并完成公证。未配置签名凭据的构建使用临时签名且未经公证。GitHub Actions 上的 Windows 构建未签名，并包含 Visual Studio VC++ 运行库 DLL。
 Windows 在 WSL 中安装 Colima，并把 Docker 套接字桥接到本机回环。macOS 和 Linux 仍直接使用 Unix 套接字。
 执行 `npm run package:windows:ci` 可只在 GitHub Actions 上构建 Windows 应用。
 签名、公证、GitHub Actions 配置和 Linux 桌面入口说明见[构建和打包指南](docs/packaging.zh-CN.md)。

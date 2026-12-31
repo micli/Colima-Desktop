@@ -89,7 +89,7 @@ While creating, deleting, starting, or stopping instances, installing Colima, cr
 The read-only progress log scrolls to the latest output as it arrives. When Docker supplies byte counts, the dialog also shows the current image layer's download progress.
 No overall percentage is shown when overall progress cannot be determined. The interface refreshes and becomes interactive again when the operation finishes.
 
-The menu bar or system tray shows the selected instance status and a stop action, as well as options to open the window, settings, and quit. The selected instance is the one the app is using, not necessarily a profile named default.
+The system tray shows the current instance status, and can open the window, settings, or About, or quit. The current instance is the one the app is using, not necessarily a profile named default. Start and stop instances from the Instances page.
 Open **About Colima Desktop** from the sidebar, application menu, or tray. The window has tabs for basic information (including the GitHub link), third-party libraries, and the privacy notice.
 Status updates approximately every 30 seconds. The title-bar close button hides the window; Open Colima Desktop in the tray shows that same window. Quitting does not stop Colima. Linux desktops need system tray support.
 
@@ -428,7 +428,7 @@ for arm64 and x64, and a Windows x64 package:
 npm run package:all
 ```
 
-The default macOS build uses an ad hoc signature and is not notarized. GitHub Actions Windows builds are unsigned and include the Visual Studio VC++ runtime DLLs.
+Published macOS builds are Developer ID signed and notarized. A build without signing credentials uses an ad hoc signature and is not notarized. GitHub Actions Windows builds are unsigned and include the Visual Studio VC++ runtime DLLs.
 Windows installs Colima inside WSL and bridges its Docker socket to localhost. macOS and Linux still use the Unix socket directly.
 Run `npm run package:windows:ci` to build only the Windows app on GitHub Actions.
 See the [build and packaging guide](docs/packaging.md) for signing, notarization, GitHub Actions setup,

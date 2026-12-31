@@ -18,7 +18,7 @@ import { acquireSingleInstanceLock } from '../single-instance';
 import { createWslDockerBridge } from './services/wslDockerBridge';
 import { DesktopSession } from './session';
 import type { SessionHost } from './session';
-import { createApplicationShell, performTrayAction } from './shell/application';
+import { createApplicationShell } from './shell/application';
 import type { ApplicationShell } from './shell/application';
 import { registerIpc } from './ipc/register';
 
@@ -110,8 +110,7 @@ if (lockError !== null) {
     containerLogs,
     hubLogin,
     buildFiles,
-    buildControllers,
-    performTrayAction: (action) => performTrayAction(session, shell, action)
+    buildControllers
   });
 
   registerIpc({

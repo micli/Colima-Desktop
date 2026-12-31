@@ -399,7 +399,7 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
                 <pre>{entry.createdBy || '—'}</pre>
               </li>)}</ol>}
           </section>
-          <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('close')}</button></div>
+          <div className="dialog-actions"><button type="button" className="button button-primary" autoFocus onClick={closeDialog}>{t('close')}</button></div>
         </>}
       </div>
     </div>}

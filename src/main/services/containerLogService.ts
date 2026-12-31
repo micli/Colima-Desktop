@@ -175,18 +175,29 @@ export function createContainerLogService(socket: string | (() => string) = defa
       owners.set(owner, sessions);
       try {
         const stream = await session.open({ follow: true, tail: containerLogPageSize }, session.controller.signal);
+        function report(event: ContainerLogEvent): boolean {
+          try {
+            emit(event);
+            return true;
+          } catch (error) {
+            console.error('Unable to deliver container log event:', error);
+            close(owner, id, session);
+            return false;
+          }
+        }
         void (async () => {
           try {
             for await (const data of stream) {
               if (session.controller.signal.aborted) return;
               await new Promise<void>((resolve) => {
                 session.resume = resolve;
-                emit({ id, type: 'data', data });
+                if (!report({ id, type: 'data', data })) resolve();
               });
+              if (session.controller.signal.aborted) return;
             }
-            if (!session.controller.signal.aborted) emit({ id, type: 'end' });
+            if (!session.controller.signal.aborted) report({ id, type: 'end' });
           } catch (error) {
-            if (!session.controller.signal.aborted) emit({ id, type: 'error', detail: errorDetail(error) });
+            if (!session.controller.signal.aborted) report({ id, type: 'error', detail: errorDetail(error) });
           }
         })();
       } catch (error) {

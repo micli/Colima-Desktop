@@ -1,4 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// Local and container PTYs. The socket getter is read when a session starts,
+// so an already open terminal keeps the profile it was opened against.
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node-pty';
@@ -90,7 +92,16 @@ export function createTerminalService(socketPath: () => string = () => defaultDo
         if (owners.get(owner)?.get(key) !== pty) return;
         // Wait for xterm to consume the chunk before reading more PTY output.
         pty.pause();
-        emit({ id: key, type: 'output', data });
+        try {
+          emit({ id: key, type: 'output', data });
+        } catch (error) {
+          console.error('Unable to deliver terminal output:', error);
+          try {
+            close(owner, key, pty);
+          } catch (closeError) {
+            console.error('Unable to close terminal session:', closeError);
+          }
+        }
       });
       pty.onExit(({ exitCode, signal }) => {
         if (remove(owner, key, pty)) emit({ id: key, type: 'exit', exitCode, signal });

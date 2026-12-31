@@ -1,4 +1,8 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// containerd volume adapter. Lists, creates, and removes volumes in the default
+// namespace. Sizes are reported only when this nerdctl accepts `--size`; clone
+// is unsupported and is not part of this adapter.
+import type { ContainerdVolumeRuntime } from '../runtime/contracts';
 import { containerdNamespace } from '../../colimaProfiles';
 import { errorDetail } from '../../errors';
 import type { BindMountSummary, VolumeContainerRef, VolumeSizeReport, VolumeSnapshot, VolumeSummary } from '../../types';
@@ -21,7 +25,11 @@ function jsonValues(output: string): unknown[] {
     const parsed: unknown = JSON.parse(trimmed);
     return Array.isArray(parsed) ? parsed : [parsed];
   } catch {
-    return trimmed.split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line) as unknown);
+    try {
+      return trimmed.split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line) as unknown);
+    } catch (error) {
+      throw new Error('Invalid nerdctl volume JSON', { cause: error });
+    }
   }
 }
 
@@ -76,7 +84,7 @@ function byteSize(value: unknown): number | null {
   return value == null ? 0 : null;
 }
 
-export function createContainerdVolumeService(run: Runner) {
+export function createContainerdVolumeService(run: Runner): ContainerdVolumeRuntime {
   let sizeSupport: Promise<boolean> | undefined;
   async function names(): Promise<string[]> {
     return (await run(['volume', 'ls', '--quiet'])).split(/\r?\n/).map((name) => name.trim()).filter(Boolean).map(volumeName);

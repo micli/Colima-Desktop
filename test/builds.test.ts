@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promise
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { BuildTargetError, createBuildService } from '../src/main/services/buildService';
+import { BuildTargetError, createBuildService, streamBuild } from '../src/main/services/buildService';
 
 const noImages = async () => [];
 const testSocket = os.tmpdir();
@@ -18,6 +18,26 @@ function localCommands(socket: string, history: (args: string[]) => Promise<stri
     return history(args.slice(2));
   };
 }
+
+test('build streams reject a missing command, a failed output callback, and cancellation', { timeout: 8_000 }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'colima-build-stream-'));
+  try {
+    await assert.rejects(streamBuild(['version'], directory, AbortSignal.timeout(3_000), () => {}, {
+      file: path.join(directory, 'missing-docker'), env: process.env
+    }), /ENOENT|spawn/);
+    await assert.rejects(streamBuild(['-c', 'printf hello; sleep 0.2'], directory, AbortSignal.timeout(3_000), () => {
+      throw new Error('renderer gone');
+    }, { file: '/bin/sh', env: process.env }), /renderer gone/);
+    const controller = new AbortController();
+    const pending = streamBuild(['-c', 'sleep 30'], directory, controller.signal, () => {}, {
+      file: '/bin/sh', env: process.env
+    });
+    controller.abort();
+    await assert.rejects(pending);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('lists build history with the selected builder and validates records', async () => {
   const calls: string[][] = [];

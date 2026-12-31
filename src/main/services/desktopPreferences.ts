@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseJson } from '../../errors';
 
 interface DesktopPreferences {
   stopOnQuit: boolean;
@@ -19,7 +20,7 @@ export function createDesktopPreferences(directory: string) {
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return { stopOnQuit: false };
       throw error;
     }
-    const data: unknown = JSON.parse(text);
+    const data: unknown = parseJson(text, 'desktop preferences');
     if (!data || typeof data !== 'object' || Array.isArray(data) ||
         !('stopOnQuit' in data) || typeof data.stopOnQuit !== 'boolean') {
       throw new Error('Invalid desktop preferences');

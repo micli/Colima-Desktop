@@ -1,4 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// Buildx adapter for one Docker socket. Builders are selected explicitly; this
+// module does not change the Buildx CLI default. containerd builds do not come
+// through here.
 import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -6,7 +9,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ImageInfo } from 'dockerode';
 import { validBuildArguments } from '../../buildArguments';
-import { errorDetail } from '../../errors';
+import { errorDetail, parseJson } from '../../errors';
 import { buildLogLimit } from '../../types';
 import type { BuildBuilder, BuildBuilderSelection, BuildHistorySnapshot, BuildMode, BuildRecord, BuildSource } from '../../types';
 import { validImageTag } from '../../containerCreation';
@@ -42,25 +45,61 @@ export function streamBuild(args: string[], cwd: string, signal: AbortSignal, ou
     let tail = '';
     let processError: Error | undefined;
     let timer: NodeJS.Timeout | undefined;
+    let settled = false;
+    function settle(error?: Error) {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      if (pending) {
+        const text = pending;
+        pending = '';
+        try {
+          output(text);
+        } catch (outputError) {
+          error ??= outputError instanceof Error ? outputError : new Error(errorDetail(outputError));
+        }
+      }
+      if (error) reject(error);
+      else resolve();
+    }
+    function fail(error: unknown) {
+      if (settled) return;
+      processError ??= error instanceof Error ? error : new Error(errorDetail(error));
+      try {
+        child.kill();
+      } catch (killError) {
+        console.error('Unable to stop build process:', killError);
+      }
+      settle(processError);
+    }
     function flush() {
       if (timer) clearTimeout(timer);
       timer = undefined;
-      if (pending) output(pending);
+      if (!pending || settled) return;
+      const text = pending;
       pending = '';
+      try {
+        output(text);
+      } catch (error) {
+        fail(error);
+      }
     }
     function append(text: string) {
+      if (settled) return;
       pending = (pending + text).slice(-buildLogLimit);
       tail = (tail + text).slice(-2000);
       timer ??= setTimeout(flush, 60);
     }
     child.stdout.setEncoding('utf8').on('data', append);
     child.stderr.setEncoding('utf8').on('data', append);
-    child.on('error', (error) => { processError = error; });
+    child.stdout.on('error', fail);
+    child.stderr.on('error', fail);
+    child.on('error', fail);
     child.once('close', (code, killedBy) => {
-      flush();
-      if (processError) { reject(processError); return; }
-      if (code === 0) resolve();
-      else reject(new Error(tail.trim() || `Build command exited with ${killedBy ?? code}`));
+      if (processError) settle(processError);
+      else if (code === 0) settle();
+      else settle(new Error(tail.trim() || `Build command exited with ${killedBy ?? code}`));
     });
   });
 }
@@ -94,7 +133,7 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 function jsonLines(output: string): Record<string, unknown>[] {
-  return output.split(/\r?\n/).filter((line) => line.trim()).map((line) => object(JSON.parse(line)));
+  return output.split(/\r?\n/).filter((line) => line.trim()).map((line) => object(parseJson(line, 'build history JSON')));
 }
 
 function socketArgs(socket: string): string[] {
@@ -377,7 +416,7 @@ export function createBuildService(
         if (!failedHubMetadata(log) || env.EXPERIMENTAL_BUILDKIT_SOURCE_POLICY) throw error;
         failure = error;
       }
-      const mirrors: unknown = JSON.parse(await runner([...socketArgs(socket), 'info', '--format', '{{json .RegistryConfig.Mirrors}}'], signal));
+      const mirrors: unknown = parseJson(await runner([...socketArgs(socket), 'info', '--format', '{{json .RegistryConfig.Mirrors}}'], signal), 'Docker registry mirrors');
       if (mirrors !== null && (!Array.isArray(mirrors) || !mirrors.every(validRegistryMirror))) {
         throw new Error('Invalid Docker registry mirrors');
       }

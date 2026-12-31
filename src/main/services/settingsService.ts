@@ -1,4 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// Reads and writes one Colima profile's YAML without dropping keys this app
+// does not edit. Saving does not restart the VM. A changed revision means
+// another writer touched the file and the save must be rejected.
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { isIP } from 'node:net';
@@ -7,11 +10,29 @@ import path from 'node:path';
 import { isMap, parseDocument } from 'yaml';
 import { defaultProfileCpu, defaultProfileDisk, defaultProfileMemory, isIncusRuntime, maximumProfileDisk, normalizeCreateResources } from '../../colimaProfiles';
 import type { ColimaRuntime, HostCapacity } from '../../colimaProfiles';
+import { parseJson } from '../../errors';
 import { defaultRegistryMirrors, registryMirrorLimit, validRegistryMirror } from '../../registryMirrors';
 import type { ColimaSettings, ColimaSettingsChanges, ProfileCreateDefaults } from '../../types';
 
 function missing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+const configurationWrites = new Map<string, Promise<void>>();
+
+function enqueueConfigurationWrite<T>(file: string, operation: () => Promise<T>): Promise<T> {
+  const previous = configurationWrites.get(file) ?? Promise.resolve();
+  const run = previous.then(operation, operation);
+  const settled = run.then(() => undefined, () => undefined);
+  configurationWrites.set(file, settled);
+  void settled.finally(() => {
+    if (configurationWrites.get(file) === settled) configurationWrites.delete(file);
+  });
+  return run;
+}
+
+function reloadRequired(error: unknown): boolean {
+  return error instanceof Error && /reload (?:them )?before applying/.test(error.message);
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -59,8 +80,7 @@ function record(value: unknown, name: string): Record<string, unknown> {
 }
 
 function jsonObject(value: string, name: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(value);
-  return record(parsed, name);
+  return record(parseJson(value, `${name} configuration`), name);
 }
 
 export async function newProfileUsesDefaultMirrors(options: {
@@ -89,7 +109,7 @@ export async function newProfileUsesDefaultMirrors(options: {
 }
 
 function parseMounts(value: string): unknown[] | null {
-  const parsed: unknown = JSON.parse(value);
+  const parsed: unknown = parseJson(value, 'mounts configuration');
   if (parsed === null) return null;
   if (!Array.isArray(parsed)) throw new Error('Mounts must be a JSON array or null');
   for (const item of parsed) {
@@ -264,60 +284,72 @@ export function createSettingsService(options: {
     if (!loaded || revision !== loaded.settings.revision) throw new Error('Settings changed; reload them before applying');
     const previous = loaded;
     const changes = validateChanges(input, previous.settings, minimumDisk);
-    if (await fs.realpath(previous.location) !== previous.file || await fs.readFile(previous.file, 'utf8') !== previous.text) {
-      throw new Error('Colima configuration changed externally; reload before applying');
-    }
-    const document = parseDocument(previous.text, { uniqueKeys: true });
-    for (const key of ['cpu', 'memory', 'disk'] as const) {
-      if (changes[key] !== undefined) document.set(key, changes[key]);
-    }
-    if (changes.kubernetes !== undefined) {
-      if (document.get('kubernetes') == null) document.set('kubernetes', {});
-      document.setIn(['kubernetes', 'enabled'], changes.kubernetes);
-    }
-    if (changes.docker !== undefined) {
-      const docker = jsonObject(changes.docker, 'Docker');
-      if (changes.registryMirrors !== undefined) docker['registry-mirrors'] = changes.registryMirrors;
-      document.set('docker', docker);
-    } else if (changes.registryMirrors !== undefined) {
-      if (!isMap(document.get('docker', true))) {
-        document.set('docker', document.createNode(jsonObject(previous.settings.docker, 'Docker')));
+    // Mirror setup and the settings page can save the same file. Queue the check and rename together.
+    return enqueueConfigurationWrite(previous.file, async () => {
+      if (!loaded || loaded.file !== previous.file || revision !== loaded.settings.revision) {
+        throw new Error('Settings changed; reload them before applying');
       }
-      document.setIn(['docker', 'registry-mirrors'], changes.registryMirrors);
-    }
-    if (changes.mounts !== undefined) document.set('mounts', parseMounts(changes.mounts));
-    if (changes.modelRunner !== undefined) document.set('modelRunner', changes.modelRunner);
-    if (changes.dns !== undefined) {
-      if (document.get('network') == null) document.set('network', {});
-      document.setIn(['network', 'dns'], changes.dns);
-    }
-    const text = document.toString();
-    const settings = parseConfig(text, ++version, platform, architecture);
-    const mode = (await fs.stat(previous.file)).mode & 0o777;
-    const temporary = path.join(path.dirname(previous.file), `.${path.basename(previous.file)}.${randomUUID()}.tmp`);
-    try {
-      await fs.writeFile(temporary, text, { flag: 'wx', mode });
       if (await fs.realpath(previous.location) !== previous.file || await fs.readFile(previous.file, 'utf8') !== previous.text) {
         throw new Error('Colima configuration changed externally; reload before applying');
       }
-      await fs.rename(temporary, previous.file);
-    } finally {
-      try {
-        await fs.unlink(temporary);
-      } catch (error) {
-        if (!missing(error)) throw error;
+      const document = parseDocument(previous.text, { uniqueKeys: true });
+      for (const key of ['cpu', 'memory', 'disk'] as const) {
+        if (changes[key] !== undefined) document.set(key, changes[key]);
       }
-    }
-    loaded = { location: previous.location, file: previous.file, text, settings };
-    return settings;
+      if (changes.kubernetes !== undefined) {
+        if (document.get('kubernetes') == null) document.set('kubernetes', {});
+        document.setIn(['kubernetes', 'enabled'], changes.kubernetes);
+      }
+      if (changes.docker !== undefined) {
+        const docker = jsonObject(changes.docker, 'Docker');
+        if (changes.registryMirrors !== undefined) docker['registry-mirrors'] = changes.registryMirrors;
+        document.set('docker', docker);
+      } else if (changes.registryMirrors !== undefined) {
+        if (!isMap(document.get('docker', true))) {
+          document.set('docker', document.createNode(jsonObject(previous.settings.docker, 'Docker')));
+        }
+        document.setIn(['docker', 'registry-mirrors'], changes.registryMirrors);
+      }
+      if (changes.mounts !== undefined) document.set('mounts', parseMounts(changes.mounts));
+      if (changes.modelRunner !== undefined) document.set('modelRunner', changes.modelRunner);
+      if (changes.dns !== undefined) {
+        if (document.get('network') == null) document.set('network', {});
+        document.setIn(['network', 'dns'], changes.dns);
+      }
+      const text = document.toString();
+      const settings = parseConfig(text, ++version, platform, architecture);
+      const mode = (await fs.stat(previous.file)).mode & 0o777;
+      const temporary = path.join(path.dirname(previous.file), `.${path.basename(previous.file)}.${randomUUID()}.tmp`);
+      try {
+        await fs.writeFile(temporary, text, { flag: 'wx', mode });
+        if (await fs.realpath(previous.location) !== previous.file || await fs.readFile(previous.file, 'utf8') !== previous.text) {
+          throw new Error('Colima configuration changed externally; reload before applying');
+        }
+        await fs.rename(temporary, previous.file);
+      } finally {
+        try {
+          await fs.unlink(temporary);
+        } catch (error) {
+          if (!missing(error)) throw error;
+        }
+      }
+      loaded = { location: previous.location, file: previous.file, text, settings };
+      return settings;
+    });
   }
 
   async function initializeDefaultMirrors(): Promise<'missing' | 'unchanged' | 'configured'> {
-    const current = await load();
-    if (!current) return 'missing';
-    if (current.runtime !== 'docker' || Object.hasOwn(jsonObject(current.docker, 'Docker'), 'registry-mirrors')) return 'unchanged';
-    await save(current.revision, { registryMirrors: [...defaultRegistryMirrors] });
-    return 'configured';
+    for (let attempt = 0; ; attempt++) {
+      const current = await load();
+      if (!current) return 'missing';
+      if (current.runtime !== 'docker' || Object.hasOwn(jsonObject(current.docker, 'Docker'), 'registry-mirrors')) return 'unchanged';
+      try {
+        await save(current.revision, { registryMirrors: [...defaultRegistryMirrors] });
+        return 'configured';
+      } catch (error) {
+        if (attempt === 1 || !reloadRequired(error)) throw error;
+      }
+    }
   }
 
   return { load, save, initializeDefaultMirrors };

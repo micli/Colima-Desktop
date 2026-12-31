@@ -1,4 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// Docker Hub browser login. A temporary CLI config and an in-memory credential
+// helper keep this sign-in from writing the user's existing Docker config.
+// Cancelling or signing out invalidates the in-flight exchange.
 import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import net from 'node:net';

@@ -9,6 +9,11 @@ import { createContainerdService } from '../src/main/services/containerdService'
 import { containerdLogSource } from '../src/main/services/containerdLogs';
 import { createContainerdBuildService } from '../src/main/services/containerdBuildService';
 
+test('reports malformed nerdctl JSON with the offending line', async () => {
+  const service = createContainerdService(async (args) => args[0] === 'ps' ? '' : 'not json\n');
+  await assert.rejects(service.listImages(), /Invalid nerdctl JSON on line 1/);
+});
+
 test('maps nerdctl images by target digest and refuses a mismatched tag before removal', async () => {
   const id = `sha256:${'a'.repeat(64)}`;
   const tag = 'docker.io/library/demo:v1';
@@ -134,6 +139,34 @@ test('refuses to build from a different guest Dockerfile and does not record an 
   await assert.rejects(builds.run('work', file, { builder: 'containerd', architecture: 'arm64', image: 'demo', tag: 'v1', buildArgs: [] },
     new AbortController().signal, () => {}), { key: 'errorContainerdBuildContext' });
   assert.deepEqual((await builds.list('work')).builds, []);
+});
+
+test('moves unreadable containerd build history aside and still records a new build', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'colima-containerd-history-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'Dockerfile');
+  const contents = 'FROM scratch\n';
+  await fs.writeFile(file, contents);
+  await fs.writeFile(path.join(directory, 'work.json'), '{');
+  const builds = createContainerdBuildService(directory, {
+    async ssh(_profile, args) {
+      if (args[0] === 'sha256sum') return `${createHash('sha256').update(contents).digest('hex')}  ${file}`;
+      return '';
+    },
+    async sshCommand(_profile, args) {
+      return { file: 'colima', args, env: {} };
+    }
+  }, async () => {});
+  const broken = await builds.list('work');
+  assert.deepEqual(broken.builds, []);
+  assert.match(String(broken.historyError?.parameters.detail), /moved to/);
+  const quarantined = (await fs.readdir(directory)).filter((name) => name.startsWith('work.json.corrupt-'));
+  assert.equal(quarantined.length, 1);
+  await builds.run('work', file, {
+    builder: 'containerd', architecture: 'arm64', image: 'demo', tag: 'v1', buildArgs: []
+  }, new AbortController().signal, () => {});
+  assert.equal((await builds.list('work')).builds.length, 1);
+  assert.equal(await fs.readFile(path.join(directory, quarantined[0] ?? ''), 'utf8'), '{');
 });
 
 test('canceling stops the exact guest build unit and does not record a failed build', async (t) => {

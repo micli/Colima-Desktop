@@ -7,7 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { isMap, parseDocument } from 'yaml';
 import type { CreatableColimaRuntime } from '../../colimaProfiles';
-import { errorDetail } from '../../errors';
+import { errorDetail, parseJson } from '../../errors';
 import type { ColimaInstallProgress, ColimaInstallResult } from '../../types';
 import { commandEnvironment } from './colimaService';
 import { configDirectory } from './settingsService';
@@ -97,7 +97,7 @@ async function downloadRelease(
   });
   const chunks: Uint8Array[] = [];
   await readChunks(response, maxMetadataSize, async (chunk) => { chunks.push(chunk); });
-  const metadata: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const metadata: unknown = parseJson(Buffer.concat(chunks).toString('utf8'), `${repository} release metadata`);
   if (!metadata || typeof metadata !== 'object' || !('tag_name' in metadata) ||
       typeof metadata.tag_name !== 'string' || !/^v[0-9][A-Za-z0-9.+_-]{0,79}$/.test(metadata.tag_name) ||
       !('assets' in metadata) || !Array.isArray(metadata.assets)) {

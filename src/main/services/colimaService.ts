@@ -1,9 +1,13 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// Colima CLI adapter. Profile names are validated and passed as one argument.
+// This module does not know which profile the UI has selected; DesktopSession
+// decides that and asks this client to list, start, stop, or delete.
 import { execFile } from 'node:child_process';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { Writable } from 'node:stream';
 import { promisify } from 'node:util';
-import { errorDetail } from '../../errors';
+import { errorDetail, parseJson } from '../../errors';
 import { createResourceFlags, isCreatableColimaRuntime, nerdctlArgs, nerdctlGuestArgs, normalizeCreateResources, usableProfileName, validProfileName } from '../../colimaProfiles';
 import type { ColimaCreateResources, CreatableColimaRuntime } from '../../colimaProfiles';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
@@ -18,6 +22,20 @@ const registryConfigScript = [
   'cat > "$config/config.json" || exit 1',
   'DOCKER_CONFIG="$config" timeout --kill-after=5s 14m nerdctl "$@"'
 ].join('\n');
+
+export function bindCommandInput(stdin: Writable, input: string, stop: () => void): Promise<Error | undefined> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const fail = (error?: Error | null) => {
+      if (settled) return;
+      settled = true;
+      if (error) stop();
+      resolve(error ?? undefined);
+    };
+    stdin.once('error', fail);
+    stdin.end(input, fail);
+  });
+}
 
 export class ColimaError extends Error {
   readonly key: TranslationKey;
@@ -113,6 +131,8 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
   }
 
   async function run(args: string[], timeout: number, progress?: (line: string) => void, commandEnv = env, input?: string): Promise<string> {
+    let inputResult: Promise<Error | undefined> | undefined;
+    let killedForInput = false;
     try {
       const command = execFileAsync(await resolveExecutable(), args, {
         env: commandEnv,
@@ -121,15 +141,20 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true
       });
-      let inputResult: Promise<Error | undefined> | undefined;
       if (input !== undefined) {
         const stdin = command.child.stdin;
-        if (stdin) {
-          inputResult = new Promise((resolve) => {
-            stdin.once('error', resolve);
-            stdin.end(input, (error?: Error | null) => resolve(error ?? undefined));
-          });
-        } else inputResult = Promise.resolve(new Error('Colima command does not accept input'));
+        if (!stdin) {
+          command.child.kill();
+          void command.catch(() => undefined);
+          throw new ColimaError('errorCommand', { detail: 'Colima command does not accept input' });
+        }
+        let settled = false;
+        void command.then(() => { settled = true; }, () => { settled = true; });
+        inputResult = bindCommandInput(stdin, input, () => {
+          if (settled) return;
+          killedForInput = true;
+          command.child.kill();
+        });
       }
       if (progress) {
         for (const stream of [command.child.stdout, command.child.stderr]) {
@@ -151,6 +176,11 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
       if (inputError) throw inputError;
       return stdout;
     } catch (error) {
+      if (error instanceof ColimaError) throw error;
+      const inputError = killedForInput ? await inputResult : undefined;
+      if (inputError && typeof error === 'object' && error !== null && 'killed' in error && error.killed === true) {
+        throw new ColimaError('errorCommand', { detail: inputError.message });
+      }
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
         throw new ColimaError('errorMissing');
       }
@@ -211,7 +241,7 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
     components,
     async containerdVersion(profile: string): Promise<string> {
       const output = await run(nerdctlArgs(profile, ['version', '--format', '{{json .Server}}']), 15_000, undefined, guestEnv);
-      const server: unknown = JSON.parse(output);
+      const server: unknown = parseJson(output, 'containerd version response');
       if (server && typeof server === 'object' && 'Components' in server && Array.isArray(server.Components)) {
         const components: unknown[] = server.Components;
         for (const component of components) {

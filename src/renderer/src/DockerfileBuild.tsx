@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { buildArgumentLimit, buildArgumentNameLimit, buildArgumentValueLimit, validBuildArguments } from '../../buildArguments';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
 import { buildLogLimit } from '../../types';
@@ -49,6 +49,13 @@ export function DockerfileBuild({ t, bridge, builder, profile, available, contai
   const buildArgs = argumentsList.map(({ name, value }) => ({ name: name.trim(), value }));
   const validArguments = validBuildArguments(buildArgs);
   const missingImageField = !image.trim() ? 'dockerfile-build-image' : !tag.trim() ? 'dockerfile-build-tag' : null;
+
+  // The name field lives in a panel that is hidden until this commit. Focusing
+  // it from the click handler runs too early and the prompt never receives focus.
+  useLayoutEffect(() => {
+    if (!showImageError || tab !== 'basic' || !missingImageField) return;
+    document.getElementById(missingImageField)?.focus();
+  }, [showImageError, tab, missingImageField]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -124,7 +131,6 @@ export function DockerfileBuild({ t, bridge, builder, profile, available, contai
     if (mode === 'build' && missingImageField) {
       setShowImageError(true);
       selectTab('basic');
-      window.requestAnimationFrame(() => document.getElementById(missingImageField)?.focus());
       return;
     }
     if (!validArguments) {

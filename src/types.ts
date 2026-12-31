@@ -1,4 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// Shared contracts for both processes. DesktopBridge is what the renderer may
+// call. ColimaResult is the only success/failure shape that crosses IPC:
+// expected failures carry a translation key instead of a raw exception.
 import type { Locale, TranslationKey, TranslationParameters } from './i18n';
 import type { ColimaCreateResources, CreatableColimaRuntime } from './colimaProfiles';
 

@@ -1,4 +1,8 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// Docker adapter for the selected Colima socket. It implements ContainerRuntime
+// plus the Docker-only search, ping, and Buildx image-list operations. It does
+// not choose the active profile; DesktopSession does that and constructs a new
+// adapter when the socket changes.
 import os from 'node:os';
 import path from 'node:path';
 import { isIP } from 'node:net';
@@ -12,6 +16,7 @@ import { taggedImageReference } from '../../imageReferences';
 import { checkedConfiguration, configurationFromInspect, rejectStaticAddresses } from './containerInspect';
 import { ColimaError, commandEnvironment } from './colimaService';
 import { restartWithConfiguration } from './containerReconfigure';
+import type { DockerRuntime, RegistryAuth } from '../runtime/contracts';
 import type { ContainerCreateResult, ContainerCreateStage, ContainerImage, ContainerMetrics, ContainerProperties, ContainerResourceChanges, ContainerResources, ContainerResourceUpdateResult, ContainerSummary, HubImage, ImageHistoryEntry, ImageSummary, ImageTarget, ImageTransferProgress } from '../../types';
 
 export class ContainerStartError extends Error {
@@ -359,7 +364,7 @@ function usage(stats: Docker.ContainerStats, cpus: number): { cpu: number | null
   return { cpu, memory };
 }
 
-export function createDockerService(socketPath = defaultDockerSocket) {
+export function createDockerService(socketPath = defaultDockerSocket): DockerRuntime {
   const docker = new Docker({ socketPath, timeout: 10_000 });
   const searchDocker = new Docker({ socketPath, timeout: 45_000 });
   const pullDocker = new Docker({ socketPath, timeout: 300_000 });
@@ -646,10 +651,10 @@ export function createDockerService(socketPath = defaultDockerSocket) {
     createContainer,
     pullPublicHubImage,
 
-    async pullHubImage(repository: unknown, tag: unknown, authconfig: Docker.AuthConfig, progress: (detail: ImageTransferProgress) => void): Promise<void> {
+    async pullHubImage(repository: unknown, tag: unknown, authconfig: RegistryAuth, progress?: (detail: ImageTransferProgress) => void): Promise<void> {
       if (typeof repository !== 'string' || !validHubRepository(repository) || !repository.includes('/') ||
           typeof tag !== 'string' || !validImageTag(tag)) throw new Error('Invalid Docker Hub image');
-      await pullWithHubFallback(repository, tag, progress, authconfig);
+      await pullWithHubFallback(repository, tag, progress ?? (() => {}), authconfig);
     },
 
     async tagImage(id: unknown, value: unknown): Promise<void> {
@@ -661,7 +666,7 @@ export function createDockerService(socketPath = defaultDockerSocket) {
       if (existing === null) await docker.getImage(source).tag({ repo: destination.repository, tag: destination.tag });
     },
 
-    async pushImage(value: unknown, hubAuth: Docker.AuthConfig | null, progress: (detail: ImageTransferProgress) => void): Promise<void> {
+    async pushImage(value: unknown, hubAuth: RegistryAuth | null, progress: (detail: ImageTransferProgress) => void): Promise<void> {
       const target = imageTarget(value);
       const destination = taggedImageReference(target.reference);
       if (!destination) throw new ColimaError('invalidImageReference');

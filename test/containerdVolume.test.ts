@@ -5,6 +5,15 @@ import { createContainerdVolumeService } from '../src/main/services/containerdVo
 
 const anonymous = 'a'.repeat(64);
 
+test('rejects malformed nerdctl volume inspection', async () => {
+  const service = createContainerdVolumeService(async (args) => {
+    if (args[0] === 'ps') return '';
+    if (args[1] === 'ls') return 'data\n';
+    return 'not json';
+  });
+  await assert.rejects(service.list(), /Invalid nerdctl volume JSON/);
+});
+
 test('lists containerd volumes and mounts in the default namespace without treating driver as a choice', async () => {
   const calls: string[][] = [];
   const service = createContainerdVolumeService(async (args) => {

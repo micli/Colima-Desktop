@@ -4,9 +4,10 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import test from 'node:test';
 import { createResourceFlags, normalizeCreateResources } from '../src/colimaProfiles';
-import { ColimaError, commandEnvironment, createColima, parseInstances } from '../src/main/services/colimaService';
+import { ColimaError, bindCommandInput, commandEnvironment, createColima, parseInstances } from '../src/main/services/colimaService';
 import { createColimaInstaller } from '../src/main/services/colimaInstaller';
 import { defaultRegistryMirrors } from '../src/registryMirrors';
 import type { TranslationKey } from '../src/i18n';
@@ -22,6 +23,26 @@ delete environment.FAKE_COLIMA_PROGRESS;
 delete environment.FAKE_COLIMA_DELAY;
 delete environment.FAKE_COLIMA_LIST_DELAY;
 delete environment.FAKE_COLIMA_ACTION_ERROR_FILE;
+
+test('stops a Colima command when writing its input fails', async () => {
+  let stopped = 0;
+  const failing = new Writable({
+    write(_chunk, _encoding, callback) {
+      callback(new Error('write EPIPE'));
+    }
+  });
+  const error = await bindCommandInput(failing, 'payload', () => { stopped++; });
+  assert.equal(stopped, 1);
+  assert.match(error?.message ?? '', /EPIPE/);
+
+  const accepting = new Writable({
+    write(_chunk, _encoding, callback) {
+      callback();
+    }
+  });
+  assert.equal(await bindCommandInput(accepting, 'payload', () => { stopped++; }), undefined);
+  assert.equal(stopped, 1);
+});
 
 test('parses Colima JSON lines and an empty instance list', () => {
   assert.deepEqual(parseInstances(''), []);

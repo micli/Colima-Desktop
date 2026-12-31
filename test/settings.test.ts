@@ -36,6 +36,31 @@ function fixture(t: test.TestContext) {
   return { home, file, service: createSettingsService({ home, environment: {}, platform: 'darwin' }) };
 }
 
+test('does not let overlapping saves overwrite each other', async (t) => {
+  const { home, file, service } = fixture(t);
+  const other = createSettingsService({ home, environment: {}, platform: 'darwin' });
+  const first = await service.load();
+  const second = await other.load();
+  assert.ok(first && second);
+  const results = await Promise.allSettled([
+    service.save(first.revision, { cpu: 4 }),
+    other.save(second.revision, { memory: 3 })
+  ]);
+  const fulfilled = results.filter((result) => result.status === 'fulfilled');
+  const rejected = results.filter((result) => result.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.match(String(rejected[0]?.reason), /reload/);
+  const saved = fulfilled[0]?.status === 'fulfilled' ? fulfilled[0].value : undefined;
+  assert.ok(saved);
+  const parsed = parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(parsed.cpu, saved.cpu);
+  assert.equal(parsed.memory, saved.memory);
+  const reloaded = await createSettingsService({ home, environment: {}, platform: 'darwin' }).load();
+  assert.equal(reloaded?.cpu, saved.cpu);
+  assert.equal(reloaded?.memory, saved.memory);
+});
+
 test('reads and saves Colima settings without losing unrelated configuration', async (t) => {
   const { file, service } = fixture(t);
   const original = await service.load();

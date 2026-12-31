@@ -138,9 +138,9 @@ function OperationOverlay({ operation, locale, t }: {
       }}>
       <div className="operation-heading"><span className="operation-spinner" aria-hidden="true" /><h2 id="operation-title" aria-live="polite">{label}</h2></div>
       <p>{t('waitingOperation')}</p>
-      {(measured || operation.message.key === 'pullingImage' || operation.message.key === 'pushingImage') &&
-        <progress className="operation-bar" aria-label={transferMeasurement && measured ? t('pullLayer', { layer: transferMeasurement.layer }) : label}
-          value={measured ? current : undefined} max={measured ? total : undefined} />}
+      {measured &&
+        <progress className="operation-bar" aria-label={transferMeasurement ? t('pullLayer', { layer: transferMeasurement.layer }) : label}
+          value={current} max={total} />}
       {transfer && <div className="operation-detail" role="status">
         {transfer.layer && <strong>{t('pullLayer', { layer: transfer.layer })} · </strong>}{transfer.status}
         {transferMeasurement && measured && <> · {formatBytes(current, locale)} / {formatBytes(total, locale)}</>}

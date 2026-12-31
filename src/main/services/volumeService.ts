@@ -1,10 +1,14 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// Docker volume adapter for one Colima socket. Clone is intentionally not part
+// of VolumeRuntime: containerd's nerdctl volume commands cannot reproduce a
+// Docker archive copy, so only this adapter exposes it.
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import Docker from 'dockerode';
 import { errorDetail } from '../../errors';
+import type { DockerVolumeRuntime } from '../runtime/contracts';
 import type { BindMountSummary, VolumeContainerRef, VolumeSizeReport, VolumeSnapshot } from '../../types';
 import { isAnonymousVolume, stringLabels, volumeInActiveUse, volumeName } from '../../volumes';
 
@@ -93,7 +97,7 @@ function creationTime(volume: Docker.VolumeInspectInfo): string {
   return volume.CreatedAt;
 }
 
-export function createVolumeService(socketPath = path.join(os.homedir(), '.colima', 'default', 'docker.sock')) {
+export function createVolumeService(socketPath = path.join(os.homedir(), '.colima', 'default', 'docker.sock')): DockerVolumeRuntime {
   const docker = new Docker({ socketPath, timeout: 10_000 });
   const usageDocker = new Docker({ socketPath, timeout: 120_000 });
 

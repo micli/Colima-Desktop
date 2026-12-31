@@ -15,6 +15,13 @@ import type { createColima } from './colimaService';
 const builder = 'containerd';
 const buildkit = 'unix:///run/buildkit/buildkitd.sock';
 const historyLimit = 200;
+
+class UnreadableBuildHistoryError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'UnreadableBuildHistoryError';
+  }
+}
 type Guest = Pick<ReturnType<typeof createColima>, 'ssh' | 'sshCommand'>;
 
 function buildRecord(value: unknown): value is BuildRecord {
@@ -42,9 +49,23 @@ export function createContainerdBuildService(directory: string, guest: Guest, st
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return [];
       throw error;
     }
-    const records: unknown = JSON.parse(text);
-    if (!Array.isArray(records) || !records.every(buildRecord)) throw new Error('Invalid containerd build history');
-    return records;
+    try {
+      const records: unknown = JSON.parse(text);
+      if (!Array.isArray(records) || !records.every(buildRecord)) throw new Error('Invalid containerd build history');
+      return records;
+    } catch (error) {
+      const destination = `${historyFile(profile)}.corrupt-${randomUUID()}`;
+      try {
+        await fs.rename(historyFile(profile), destination);
+      } catch (renameError) {
+        if (typeof renameError === 'object' && renameError !== null && 'code' in renameError && renameError.code === 'ENOENT') return [];
+        throw error;
+      }
+      throw new UnreadableBuildHistoryError(
+        `Containerd build history was unreadable and moved to ${path.basename(destination)}`,
+        { cause: error }
+      );
+    }
   }
 
   async function write(profile: string, records: BuildRecord[]) {
@@ -60,7 +81,14 @@ export function createContainerdBuildService(directory: string, guest: Guest, st
 
   return {
     async list(profile: string): Promise<BuildHistorySnapshot> {
-      return { builds: await read(profile), builders: [], selectedBuilder: builder, preferredBuilder: null };
+      try {
+        return { builds: await read(profile), builders: [], selectedBuilder: builder, preferredBuilder: null };
+      } catch (error) {
+        return {
+          builds: [], builders: [], selectedBuilder: builder, preferredBuilder: null,
+          historyError: { key: 'errorBuildHistory', parameters: { detail: errorDetail(error) } }
+        };
+      }
     },
     async clear(profile: string): Promise<void> {
       await fs.rm(historyFile(profile), { force: true });
@@ -104,7 +132,13 @@ export function createContainerdBuildService(directory: string, guest: Guest, st
         ...buildArgs.flatMap(({ name, value }) => ['--build-arg', `${name}=${value}`]), '--', source.context
       ])]);
       const start = Date.now();
-      const records = await read(profile);
+      let records: BuildRecord[] = [];
+      try {
+        records = await read(profile);
+      } catch (error) {
+        if (!(error instanceof UnreadableBuildHistoryError)) throw error;
+        console.error('Continuing containerd build without the previous history:', error);
+      }
       signal.throwIfAborted();
       const record = (status: 'completed' | 'failed') => write(profile, [{
         id: randomUUID(), name: source.context, imageReferences: status === 'completed' ? [reference.reference] : [],

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createDesktopPreferences } from '../src/main/services/desktopPreferences';
-import { createQuitHandler } from '../src/main/services/quitHandler';
+import { createQuitHandler, stopOnQuitEnabled } from '../src/main/services/quitHandler';
 
 test('persists the stop-on-quit preference and reports invalid data', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-preferences-'));
@@ -18,7 +18,15 @@ test('persists the stop-on-quit preference and reports invalid data', (t) => {
   assert.equal(preferences.setStopOnQuit(false), false);
   assert.equal(createDesktopPreferences(directory).getStopOnQuit(), false);
   fs.writeFileSync(path.join(directory, 'desktop-preferences.json'), '{"stopOnQuit":"true"}');
-  assert.throws(() => preferences.getStopOnQuit(), /Invalid/);
+  assert.throws(() => preferences.getStopOnQuit(), /Invalid desktop preferences/);
+  fs.writeFileSync(path.join(directory, 'desktop-preferences.json'), '{"stopOnQuit":');
+  assert.throws(() => preferences.getStopOnQuit(), /Invalid desktop preferences/);
+});
+
+test('does not block quit when the stop-on-quit preference cannot be read', () => {
+  assert.equal(stopOnQuitEnabled(() => { throw new Error('Invalid desktop preferences'); }), false);
+  assert.equal(stopOnQuitEnabled(() => true), true);
+  assert.equal(stopOnQuitEnabled(() => false), false);
 });
 
 test('persists builder preferences per instance and can reset one to automatic', (t) => {

@@ -2,7 +2,7 @@
 
 English | [简体中文](design.zh-CN.md)
 
-Colima Desktop is a local graphical interface for Colima. It manages virtual machines through the Colima CLI and container resources through the selected instance's Docker Socket. Remote connections are not supported.
+Colima Desktop is a local graphical interface for Colima. It manages virtual machines through the Colima CLI. Container resources go through a runtime port: Docker uses the selected instance's socket, and containerd uses `colima nerdctl` in that profile's default namespace. Remote connections are not supported.
 
 ## Processes and data flow
 
@@ -21,15 +21,23 @@ Electron main process
 ```
 
 The interface calls `window.desktop`, exposed by the [preload bridge](../src/preload/index.ts).
-The [main process](../src/main/index.ts) registers IPC handlers and calls the relevant services.
-Shared interfaces and result types are defined in [types.ts](../src/types.ts).
+Channel names live in [ipcChannels.ts](../src/ipcChannels.ts). The preload bridge and the main-process registrars both reference that table, so a renamed channel cannot compile on only one side.
+The [composition root](../src/main/index.ts) wires the process. It does not implement a feature.
+[DesktopSession](../src/main/session.ts) owns the selected profile and chooses the runtime port.
+IPC registrars in [src/main/ipc](../src/main/ipc) translate bridge calls into session and service calls.
+The [application shell](../src/main/shell/application.ts) owns windows, menus, and the tray.
+Shared result types are defined in [types.ts](../src/types.ts).
+Docker and containerd both implement [ContainerRuntime](../src/main/runtime/contracts.ts). Volume catalogs share [VolumeRuntime](../src/main/runtime/contracts.ts); clone stays on the Docker adapter.
 Most requests return either `value` or an `error` with a localization key and parameters.
 Progress, terminal output, and logs use events; subscribers are responsible for unsubscribing.
 
+The renderer facade is [useDesktop](../src/renderer/src/useDesktop.ts). It composes preferences, the instance session, and user commands. Pages depend on that facade, not on the main-process services.
+
 The principal directories are:
 
-* [src/renderer/src](../src/renderer/src): React pages, state, and interactions
-* [src/main/services](../src/main/services): Colima, Docker, settings, build, Hub, terminal, and log services
+* [src/renderer/src](../src/renderer/src): React pages. Instance state and commands are under [desktop](../src/renderer/src/desktop)
+* [src/main/services](../src/main/services): Colima, Docker, containerd, settings, build, Hub, terminal, and log adapters
+* [src/main/ipc](../src/main/ipc): one registrar per domain
 * [src/preload](../src/preload): restricted renderer interface
 * [test](../test): service, UI logic, and Electron behavior tests
 * [vendor/colima](../vendor/colima): upstream submodule pinned to a commit, not a runtime binary

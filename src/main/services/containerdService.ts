@@ -1,8 +1,13 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+// containerd adapter for one Colima profile. Every call runs `colima nerdctl`
+// in that profile's default namespace and implements the same ContainerRuntime
+// port as the Docker adapter. The runner is bound by DesktopSession to the
+// profile captured when the request started.
 import { containerCreateArguments, ContainerCreationError, validHubRepository, validImageTag, validateContainerCreate } from '../../containerCreation';
 import { containerdNamespace } from '../../colimaProfiles';
-import { errorDetail } from '../../errors';
+import { errorDetail, parseJson } from '../../errors';
 import { taggedImageReference } from '../../imageReferences';
+import type { ContainerRuntime, RegistryAuth } from '../runtime/contracts';
 import type { ContainerCreateStage, ContainerImage, ContainerMetrics, ContainerProperties, ContainerResourceChanges, ContainerResources, ContainerResourceUpdateResult, ContainerSummary, ImageHistoryEntry, ImageSummary, ImageTransferProgress } from '../../types';
 import { ColimaError } from './colimaService';
 import { checkedConfiguration, configurationFromInspect, rejectStaticAddresses } from './containerInspect';
@@ -10,7 +15,7 @@ import { containerPropertiesFromInspect, containerResources, ContainerStartError
 import { restartWithConfiguration } from './containerReconfigure';
 
 type Runner = (args: string[], timeout?: number, progress?: (line: string) => void) => Promise<string>;
-export type RegistryCredentials = { username: string; password: string };
+export type RegistryCredentials = Pick<RegistryAuth, 'username' | 'password'>;
 type AuthenticatedRunner = (args: string[], credentials: RegistryCredentials, progress?: (line: string) => void) => Promise<string>;
 const json = '{{json .}}';
 const transferTimeout = 15 * 60_000;
@@ -26,7 +31,8 @@ function objects(value: unknown): Record<string, unknown>[] {
 }
 
 function rows(output: string): Record<string, unknown>[] {
-  return output.split(/\r?\n/).filter((line) => line.trim()).map((line) => object(JSON.parse(line)));
+  return output.split(/\r?\n/).filter((line) => line.trim()).map((line, index) =>
+    object(parseJson(line, `nerdctl JSON on line ${index + 1}`)));
 }
 
 function text(value: unknown): string {
@@ -103,7 +109,7 @@ function portList(value: unknown): ContainerSummary['ports'] {
   });
 }
 
-export function createContainerdService(run: Runner, runAuthenticated?: AuthenticatedRunner) {
+export function createContainerdService(run: Runner, runAuthenticated?: AuthenticatedRunner): ContainerRuntime {
   let supportsUpdate: Promise<boolean> | undefined;
 
   function resourceEditingSupported(): Promise<boolean> {
@@ -120,7 +126,7 @@ export function createContainerdService(run: Runner, runAuthenticated?: Authenti
   }
 
   async function inspectContainers(ids: string[]): Promise<Record<string, unknown>[]> {
-    return objects(JSON.parse(await run(['container', 'inspect', '--mode=dockercompat', '--', ...ids])));
+    return objects(parseJson(await run(['container', 'inspect', '--mode=dockercompat', '--', ...ids]), 'nerdctl inspection response'));
   }
 
   async function inspectContainer(value: unknown): Promise<Record<string, unknown>> {
@@ -177,7 +183,7 @@ export function createContainerdService(run: Runner, runAuthenticated?: Authenti
 
   async function inspectImage(value: unknown): Promise<ContainerImage> {
     const id = imageId(value);
-    const [image] = objects(JSON.parse(await run(['image', 'inspect', '--mode=dockercompat', '--', id])));
+    const [image] = objects(parseJson(await run(['image', 'inspect', '--mode=dockercompat', '--', id]), 'nerdctl image inspection'));
     if (!image) throw new Error('Containerd image was not found');
     if (image.RepoTags != null && (!Array.isArray(image.RepoTags) || !image.RepoTags.every((tag) => typeof tag === 'string'))) {
       throw new Error('Invalid nerdctl repository tags');
@@ -236,7 +242,7 @@ export function createContainerdService(run: Runner, runAuthenticated?: Authenti
         run(['info', '--format', json]),
         run(['stats', '--no-stream', '--no-trunc', '--format', json])
       ]);
-      const { NCPU, MemTotal } = object(JSON.parse(infoOutput));
+      const { NCPU, MemTotal } = object(parseJson(infoOutput, 'containerd info'));
       if (typeof NCPU !== 'number' || !Number.isSafeInteger(NCPU) || NCPU < 1 ||
           typeof MemTotal !== 'number' || !Number.isSafeInteger(MemTotal) || MemTotal < 1) throw new Error('Invalid containerd host metrics');
       return {

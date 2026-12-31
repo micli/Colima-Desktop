@@ -923,11 +923,11 @@ exit 1
   const first = await connectToWindow(primary.child, primary.output);
   sockets.push(first.socket);
   await waitFor(async () => (await first.evaluate<string | undefined>("document.querySelector('#total-count')?.textContent")) === '2', 'instance list');
-  const branding = await waitFor(async () => first.evaluate<{ favicon: string; logos: { color: string; fill: string; width: number; height: number }[] } | null>(`(() => {
+  const branding = await waitFor(async () => first.evaluate<{ favicon: string; logos: { color: string; backgroundColor: string; width: number; height: number }[] } | null>(`(() => {
     const favicon = document.querySelector('link[rel="icon"]');
     const logos = Array.from(document.querySelectorAll('.brand-logo'), (logo) => ({
       color: getComputedStyle(logo).color,
-      fill: getComputedStyle(logo).fill,
+      backgroundColor: getComputedStyle(logo).backgroundColor,
       width: logo.getBoundingClientRect().width,
       height: logo.getBoundingClientRect().height
     }));
@@ -937,9 +937,9 @@ exit 1
   })()`), 'application logo');
   assert.ok(branding.favicon);
   assert.deepEqual(branding.logos, [
-    { color: 'rgb(255, 255, 255)', fill: 'rgb(255, 255, 255)', width: 32, height: 32 },
-    { color: 'rgb(40, 103, 222)', fill: 'rgb(40, 103, 222)', width: 28, height: 28 },
-    { color: 'rgb(40, 103, 222)', fill: 'rgb(40, 103, 222)', width: 28, height: 28 }
+    { color: 'rgb(255, 255, 255)', backgroundColor: 'rgb(255, 255, 255)', width: 32, height: 32 },
+    { color: 'rgb(40, 103, 222)', backgroundColor: 'rgb(40, 103, 222)', width: 28, height: 28 },
+    { color: 'rgb(40, 103, 222)', backgroundColor: 'rgb(40, 103, 222)', width: 28, height: 28 }
   ]);
   assert.equal(await first.evaluate("document.querySelector('.brand-light')?.parentElement?.textContent"), 'Colima Desktop');
   if (process.platform === 'darwin') {
@@ -2142,8 +2142,9 @@ test('Electron keeps the container table stable while metrics refresh', {
       holdMetrics = true;
       await window.evaluate("document.querySelector('#refresh-containers').click()");
       await waitFor(() => pending.length > 0, 'refreshed metrics request');
-      await waitFor(async () => !(await metricsReady()), 'metrics loading state');
-      assert.ok(Math.abs(await tableTop() - before) <= 0.5, `loading metrics must not move the table at ${width}px`);
+      assert.equal(await metricsReady(), true, 'quiet refresh keeps the last metrics while the next sample is in flight');
+      assert.equal(await window.evaluate("document.querySelector('.container-overview > div:nth-child(2) strong').textContent"), previousMemory);
+      assert.ok(Math.abs(await tableTop() - before) <= 0.5, `in-flight metrics must not move the table at ${width}px`);
       holdMetrics = false;
       for (const response of pending.splice(0)) sendMetrics(response);
       await waitFor(() => window.evaluate<boolean>(`document.querySelector('.container-overview strong').textContent.includes(${JSON.stringify(`${cpus * 100}%`)})`), 'refreshed metrics');
@@ -2481,6 +2482,7 @@ test('Electron searches, pulls, and manages images and displays build history', 
   await waitFor(async () => (await window.evaluate<string>("document.querySelector('#image-rows').textContent")).includes('dev-v1'), 'manually pulled image');
   assert.deepEqual(pulls.slice(1), [
     { repository: 'docker.io/nginx', tag: 'dev-v1', auth: undefined },
+    { repository: 'registry-1.docker.io/library/nginx', tag: 'dev-v1', auth: undefined },
     { repository: 'docker.io/nginx', tag: 'dev-v1', auth: undefined }
   ]);
   assert.equal(containerCreates, 0);
@@ -3423,7 +3425,7 @@ test('Electron displays containers and reports Docker errors', {
     return text.includes('fixture docker failure') && text;
   }, 'Docker error');
   assert.match(error, /fixture docker failure/);
-  assert.doesNotMatch(await window.evaluate<string>("document.querySelector('#container-rows').textContent"), /alpine:latest/);
+  assert.match(await window.evaluate<string>("document.querySelector('#container-rows').textContent"), /alpine:latest/);
 });
 
 test('Electron manages volumes and preserves clone results across navigation', {

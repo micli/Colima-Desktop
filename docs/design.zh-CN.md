@@ -2,8 +2,8 @@
 
 [English](design.md) | 简体中文
 
-Colima Desktop 是运行在本机的 Colima 图形界面。它通过 Colima CLI 管理虚拟机，
-通过所选实例的 Docker Socket 管理容器资源；不提供远程连接。
+Colima Desktop 是运行在本机的 Colima 图形界面。它通过 Colima CLI 管理虚拟机。
+容器资源走运行时端口：Docker 使用所选实例的 Socket，containerd 使用该配置档默认命名空间中的 `colima nerdctl`。不提供远程连接。
 
 ## 进程与数据流
 
@@ -21,16 +21,24 @@ Electron 主进程
     └── 网络服务 ── 组件下载、Docker Hub 和浏览器登录
 ```
 
-界面调用 [预加载桥接](../src/preload/index.ts) 暴露的 `window.desktop`，
-由[主进程](../src/main/index.ts)注册 IPC 处理器并调用对应服务。
-共享接口和结果类型定义在 [types.ts](../src/types.ts)。
+界面调用 [预加载桥接](../src/preload/index.ts) 暴露的 `window.desktop`。
+通道名集中在 [ipcChannels.ts](../src/ipcChannels.ts)。预加载桥接和主进程注册器都引用这张表，因此通道不能只在一侧改名。
+[组合根](../src/main/index.ts)只负责装配进程，不实现具体功能。
+[DesktopSession](../src/main/session.ts)保存当前配置档，并选择运行时端口。
+[src/main/ipc](../src/main/ipc) 中的注册器按领域把桥接调用转成会话和服务调用。
+[应用外壳](../src/main/shell/application.ts)负责窗口、菜单和托盘。
+共享结果类型定义在 [types.ts](../src/types.ts)。
+Docker 与 containerd 都实现 [ContainerRuntime](../src/main/runtime/contracts.ts)。数据卷目录共享 [VolumeRuntime](../src/main/runtime/contracts.ts)；克隆只留在 Docker 适配器上。
 通常的请求返回值包含 `value` 或带本地化键和参数的 `error`；
 进度、终端和日志使用事件推送，订阅者负责取消监听。
 
+渲染进程的门面是 [useDesktop](../src/renderer/src/useDesktop.ts)。它组合偏好、实例会话和用户命令。页面依赖这个门面，而不直接依赖主进程服务。
+
 主要代码位于：
 
-* [src/renderer/src](../src/renderer/src)：React 页面、状态和交互
-* [src/main/services](../src/main/services)：Colima、Docker、设置、构建、Hub、终端和日志服务
+* [src/renderer/src](../src/renderer/src)：React 页面。实例状态和命令位于 [desktop](../src/renderer/src/desktop)
+* [src/main/services](../src/main/services)：Colima、Docker、containerd、设置、构建、Hub、终端和日志适配器
+* [src/main/ipc](../src/main/ipc)：按领域划分的 IPC 注册器
 * [src/preload](../src/preload)：受限的渲染进程接口
 * [test](../test)：服务、界面逻辑和 Electron 行为测试
 * [vendor/colima](../vendor/colima)：固定提交的上游子模块，不作为运行时二进制

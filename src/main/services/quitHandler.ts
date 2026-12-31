@@ -1,4 +1,13 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
+export function stopOnQuitEnabled(read: () => boolean): boolean {
+  try {
+    return read();
+  } catch (error) {
+    console.error('Unable to read the stop-on-quit preference; quitting without stopping instances:', error);
+    return false;
+  }
+}
+
 export function createQuitHandler(options: {
   enabled(): boolean;
   busy(): boolean;

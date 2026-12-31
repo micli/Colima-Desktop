@@ -76,6 +76,80 @@ function packageOptions(platform, output, environment = process.env) {
   };
 }
 
+const visualStudioRuntimeDlls = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'];
+
+function visualStudioArchitecture(arch = process.arch) {
+  if (arch === 'x64' || arch === 'arm64') return arch;
+  throw new Error(`Unsupported Windows runtime architecture: ${arch}`);
+}
+
+function visualStudioRoots() {
+  const roots = [
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft Visual Studio'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft Visual Studio')
+  ];
+  const vswhere = path.join(roots[1], 'Installer', 'vswhere.exe');
+  if (!fs.existsSync(vswhere)) return roots;
+  try {
+    const output = execFileSync(vswhere, ['-all', '-products', '*', '-property', 'installationPath'], {
+      encoding: 'utf8', windowsHide: true
+    });
+    return [...output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean), ...roots];
+  } catch {
+    return roots;
+  }
+}
+
+function findVisualStudioRuntime(roots = visualStudioRoots(), arch = process.arch) {
+  const target = visualStudioArchitecture(arch);
+  const found = [];
+  function visit(directory, depth) {
+    if (depth > 12 || !directory || !fs.existsSync(directory)) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const child = path.join(directory, entry.name);
+      const segments = child.split(/[\\/]/);
+      if (/^Microsoft\.VC14[23]\.CRT$/.test(entry.name) && segments.at(-2)?.toLowerCase() === target) {
+        found.push({ directory: child, version: segments.at(-3) || '' });
+        continue;
+      }
+      visit(child, depth + 1);
+    }
+  }
+  for (const root of roots) visit(root, 0);
+  found.sort((left, right) => right.version.localeCompare(left.version, undefined, { numeric: true }));
+  return found[0];
+}
+
+function bundleVisualStudioRuntime(appDirectory, options = {}) {
+  const required = options.required === true;
+  const runtime = findVisualStudioRuntime(options.roots, options.arch);
+  if (!runtime) {
+    const message = 'Visual Studio C++ runtime was not found. The Windows app needs those DLLs beside the executable.';
+    if (required) throw new Error(message);
+    console.warn(message);
+    return [];
+  }
+  const copied = [];
+  for (const name of fs.readdirSync(runtime.directory)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\.dll$/.test(name)) continue;
+    const source = path.join(runtime.directory, name);
+    if (!fs.statSync(source).isFile()) continue;
+    fs.copyFileSync(source, path.join(appDirectory, name));
+    copied.push(name);
+  }
+  const missing = visualStudioRuntimeDlls.filter((name) => !fs.existsSync(path.join(appDirectory, name)));
+  if (missing.length) throw new Error(`Visual Studio runtime is incomplete: ${missing.join(', ')}`);
+  console.log(`Bundled Visual Studio runtime ${runtime.version} from ${runtime.directory}`);
+  return copied.sort();
+}
+
 function writeLinuxDesktopEntry(directory) {
   const entry = linuxDesktopEntry(directory);
   fs.copyFileSync(path.join(root, 'src', 'assets', 'icon.png'), path.join(directory, 'colima-desktop.png'));
@@ -103,6 +177,8 @@ async function packageApp(platform = process.platform) {
       }
     } else if (platform === 'linux') {
       writeLinuxDesktopEntry(directory);
+    } else {
+      bundleVisualStudioRuntime(directory, { required: process.env.GITHUB_ACTIONS === 'true' });
     }
     if (process.env.GITHUB_OUTPUT) {
       if (/[\r\n]/.test(directory)) throw new Error('The package path cannot contain a line break');
@@ -126,4 +202,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { linuxDesktopEntry, macSigningOptions, packageOptions, validatePlatform, writeLinuxDesktopEntry };
+module.exports = {
+  bundleVisualStudioRuntime, findVisualStudioRuntime, linuxDesktopEntry, macSigningOptions, packageOptions,
+  validatePlatform, writeLinuxDesktopEntry
+};

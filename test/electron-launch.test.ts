@@ -9,7 +9,7 @@ import test from 'node:test';
 const root = process.env.COLIMA_TEST_ROOT || path.resolve(__dirname, '../../..');
 const { prepareMacRuntime }: { prepareMacRuntime(cacheRoot: string, executable?: string): string } =
   require(path.join(root, 'scripts', 'launch-electron.cjs'));
-const { linuxDesktopEntry, macSigningOptions, packageOptions, validatePlatform, writeLinuxDesktopEntry }: {
+const { bundleVisualStudioRuntime, linuxDesktopEntry, macSigningOptions, packageOptions, validatePlatform, writeLinuxDesktopEntry }: {
   linuxDesktopEntry(directory: string): string;
   macSigningOptions(environment: NodeJS.ProcessEnv): {
     osxSign?: { identity: string; keychain?: string; continueOnError: boolean };
@@ -24,11 +24,13 @@ const { linuxDesktopEntry, macSigningOptions, packageOptions, validatePlatform, 
   };
   validatePlatform(platform: string, host?: string): void;
   writeLinuxDesktopEntry(directory: string): void;
+  bundleVisualStudioRuntime(directory: string, options?: { required?: boolean; roots?: string[]; arch?: string }): string[];
 } =
   require(path.join(root, 'scripts', 'package-app.cjs'));
-const { findRun, packageAll }: {
+const { findRun, packageAll, packageSelection }: {
   findRun(runs: { displayTitle: string; headSha: string; databaseId: number }[], requestId: string, commit: string): number | undefined;
   packageAll(args: string[], run: (program: string, args: string[], capture?: boolean) => string, release: string): void;
+  packageSelection(args: string[]): { signMacos: boolean; platforms: string };
 } = require(path.join(root, 'scripts', 'package-all.cjs'));
 const { createDmg }: {
   createDmg(app: string, output: string, environment?: NodeJS.ProcessEnv,
@@ -162,6 +164,7 @@ test('all-platform packaging dispatches, waits for, and downloads the matching r
     if (program === 'gh' && args[0] === 'workflow') {
       requestId = args.find((arg) => arg.startsWith('request_id='))!.slice('request_id='.length);
       assert.ok(args.includes('sign_macos=true'));
+      assert.ok(args.includes('platforms=all'));
       return '';
     }
     if (program === 'gh' && args[0] === 'run' && args[1] === 'list') {
@@ -174,6 +177,64 @@ test('all-platform packaging dispatches, waits for, and downloads the matching r
   assert.ok(calls.some((call) => call.includes('repos/{owner}/{repo}/commits/feature%2Ftest')));
   assert.ok(calls.some((call) => call.join(' ') === 'gh run watch 123 --exit-status'));
   assert.ok(calls.some((call) => call.join(' ') === `gh run download 123 --dir ${path.join(directory, 'github-123')}`));
+});
+
+test('Windows packaging can be dispatched without the other platforms', (t) => {
+  assert.deepEqual(packageSelection(['--windows']), { signMacos: false, platforms: 'windows' });
+  assert.throws(() => packageSelection(['--windows', '--sign-macos']), /Usage/);
+  assert.throws(() => packageSelection(['--linux']), /Usage/);
+  const release = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-package-windows-'));
+  t.after(() => fs.rmSync(release, { recursive: true, force: true }));
+  const calls: string[][] = [];
+  packageAll(['--windows'], (program, args) => {
+    calls.push([program, ...args]);
+    if (program === 'git' && args[0] === 'status') return '';
+    if (program === 'git' && args[0] === 'branch') return 'feature/windows\n';
+    if (program === 'git' && args[0] === 'rev-parse') return 'abc\n';
+    if (program === 'gh' && args[0] === 'api') return 'abc\n';
+    if (program === 'gh' && args[0] === 'workflow') {
+      assert.ok(args.includes('sign_macos=false'));
+      assert.ok(args.includes('platforms=windows'));
+      return '';
+    }
+    if (program === 'gh' && args[0] === 'run' && args[1] === 'list') {
+      const requestId = calls.flat().find((arg) => arg.startsWith('request_id='))!.slice('request_id='.length);
+      return JSON.stringify([{ displayTitle: `Package ${requestId}`, headSha: 'abc', databaseId: 77 }]);
+    }
+    if (program === 'gh' && args[0] === 'run') return '';
+    throw new Error(`Unexpected command: ${program} ${args.join(' ')}`);
+  }, release);
+  assert.ok(calls.some((call) => call.join(' ') === 'gh run watch 77 --exit-status'));
+});
+
+test('Windows packaging copies the newest Visual Studio runtime beside the app', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-windows-runtime-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const older = path.join(directory, 'MSVC', '14.30.30704', 'x64', 'Microsoft.VC143.CRT');
+  const newer = path.join(directory, 'MSVC', '14.44.35207', 'x64', 'Microsoft.VC143.CRT');
+  const arm = path.join(directory, 'MSVC', '14.50.0', 'arm64', 'Microsoft.VC143.CRT');
+  fs.mkdirSync(older, { recursive: true });
+  fs.mkdirSync(newer, { recursive: true });
+  fs.mkdirSync(arm, { recursive: true });
+  for (const name of ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'notes.txt']) {
+    fs.writeFileSync(path.join(older, name), 'old');
+    fs.writeFileSync(path.join(newer, name), 'new');
+    fs.writeFileSync(path.join(arm, name), 'arm');
+  }
+  const app = path.join(directory, 'app');
+  fs.mkdirSync(app);
+  assert.deepEqual(bundleVisualStudioRuntime(app, { required: true, roots: [directory], arch: 'x64' }), [
+    'msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'
+  ]);
+  assert.equal(fs.readFileSync(path.join(app, 'vcruntime140.dll'), 'utf8'), 'new');
+  assert.equal(fs.existsSync(path.join(app, 'notes.txt')), false);
+  const incomplete = path.join(directory, 'incomplete-app');
+  fs.mkdirSync(incomplete);
+  fs.rmSync(path.join(newer, 'vcruntime140_1.dll'));
+  assert.throws(() => bundleVisualStudioRuntime(incomplete, { required: true, roots: [directory], arch: 'x64' }), /incomplete/);
+  assert.deepEqual(bundleVisualStudioRuntime(app, { roots: [path.join(directory, 'missing')], arch: 'x64' }), []);
+  assert.throws(() => bundleVisualStudioRuntime(app, { required: true, roots: [path.join(directory, 'missing')], arch: 'x64' }), /was not found/);
+  assert.throws(() => bundleVisualStudioRuntime(app, { roots: [directory], arch: 'ia32' }), /Unsupported Windows runtime architecture/);
 });
 
 test('all-platform packaging stops before dispatching uncommitted or unpushed changes', () => {

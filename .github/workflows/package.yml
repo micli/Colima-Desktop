@@ -13,6 +13,14 @@ on:
         required: true
         type: boolean
         default: false
+      platforms:
+        description: Platforms to build
+        required: false
+        type: choice
+        options:
+          - all
+          - windows
+        default: all
 
 permissions:
   contents: read
@@ -20,6 +28,7 @@ permissions:
 jobs:
   package:
     name: Package ${{ matrix.target }}
+    if: ${{ inputs.platforms != 'windows' || matrix.target == 'windows' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -79,6 +88,12 @@ jobs:
           echo "COLIMA_MAC_SIGN_IDENTITY=$MACOS_SIGNING_IDENTITY" >> "$GITHUB_ENV"
           echo "COLIMA_MAC_NOTARY_PROFILE=ColimaDesktopCI" >> "$GITHUB_ENV"
           echo "COLIMA_MAC_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+      - name: Check Visual Studio runtime
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node -e "const { findVisualStudioRuntime } = require('./scripts/package-app.cjs'); if (!findVisualStudioRuntime()) throw new Error('Visual Studio C++ runtime was not found on this runner');"
       - name: Build and package
         id: package
         run: npm run package:${{ matrix.target }}

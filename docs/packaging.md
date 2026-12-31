@@ -27,7 +27,7 @@ without overwriting previous builds. The final `Packaged application` message gi
 
 * The macOS output contains `Colima Desktop.app`. Its default ad hoc signature is not notarized or suitable for direct distribution
 * The Linux output contains the `colima-desktop` executable, PNG icon, and desktop entry
-* The Windows output contains an executable and ICO icon, but is unsigned. Colima installation uses WSL, and Docker API calls use a localhost bridge to the guest socket
+* The Windows output contains an executable and ICO icon, but is unsigned. When Visual Studio is installed, packaging copies its latest VC++ runtime DLLs beside the executable. GitHub Actions requires those DLLs. Colima installation uses WSL, and Docker API calls use a localhost bridge to the guest socket
 
 The Linux desktop entry's `Exec` and `Icon` values are absolute paths from packaging time.
 After downloading or moving the app, update both paths before copying
@@ -132,12 +132,20 @@ Then run:
 npm run package:all
 ```
 
-The command waits for all five jobs and, if all succeed, downloads their output to `release/github-<run-id>/`.
+The command waits for the selected jobs and, if all succeed, downloads their output to `release/github-<run-id>/`.
 macOS output is a DMG containing the app and an Applications shortcut, Windows output is a ZIP,
 and Linux output is a `.tar.gz` file.
 By default, the macOS app is ad hoc signed, the DMG is unsigned and not notarized,
-and the Windows output is unsigned.
+and the Windows output is unsigned. The Windows archive includes the Visual Studio VC++ runtime DLLs used by the runner, so the app can start on a machine that does not have Visual Studio installed.
 Update the Linux desktop entry paths after downloading or moving the app, as described in [Local builds](#local-builds).
+
+To build only the Windows x64 app, choose **windows** for Platforms in the workflow UI, or run:
+
+```bash
+npm run package:windows:ci
+```
+
+That dispatches the same workflow with `platforms=windows` and downloads `ColimaDesktop-windows-x64.zip`. The workflow file must already be on the default branch, and the selected branch must be pushed.
 
 ### Optional: sign and notarize the macOS artifact
 

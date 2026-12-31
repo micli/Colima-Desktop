@@ -27,7 +27,7 @@ npm run package:windows
 
 * macOS 产物是目录中的 `Colima Desktop.app`。默认只有临时签名，未经公证，不适合直接分发
 * Linux 产物包含 `colima-desktop` 可执行文件、PNG 图标和桌面入口
-* Windows 产物包含可执行文件和 ICO 图标，但未签名。Colima 通过 WSL 安装；Docker API 经本机回环桥接到客机套接字
+* Windows 产物包含可执行文件和 ICO 图标，但未签名。本机安装了 Visual Studio 时，打包会把最新的 VC++ 运行库 DLL 复制到可执行文件旁边。GitHub Actions 必须找到这些 DLL。Colima 通过 WSL 安装；Docker API 经本机回环桥接到客机套接字
 
 Linux 桌面入口中的 `Exec` 和 `Icon` 是打包时的绝对路径。下载或移动应用后，
 先将这两个路径更新为实际路径，再把 `io.github.micli.colimadesktop.desktop`
@@ -132,10 +132,18 @@ macOS 和 Linux 分别构建 arm64 和 x64，Windows 构建 x64。
 npm run package:all
 ```
 
-命令等待五个任务完成，成功后将产物下载到 `release/github-<run-id>/`。
+命令等待所选任务完成，成功后将产物下载到 `release/github-<run-id>/`。
 macOS 产物为包含应用和“应用程序”快捷方式的 DMG，Windows 产物为 ZIP，Linux 产物为 `.tar.gz`。
-默认的 macOS 应用只有临时签名，DMG 未签名且未经公证，Windows 产物也未签名。
+默认的 macOS 应用只有临时签名，DMG 未签名且未经公证，Windows 产物也未签名。Windows 压缩包包含运行器上的 Visual Studio VC++ 运行库 DLL，因此应用可以在未安装 Visual Studio 的电脑上启动。
 Linux 桌面入口需要在下载或移动后按[本地构建](#本地构建)一节更新路径。
+
+只构建 Windows x64 时，在工作流页面的 Platforms 中选择 **windows**，或执行：
+
+```bash
+npm run package:windows:ci
+```
+
+该命令用 `platforms=windows` 触发同一个工作流，并下载 `ColimaDesktop-windows-x64.zip`。工作流文件需要已经在默认分支上，所选分支也必须已推送。
 
 ### 可选：签名和公证 macOS 产物
 

@@ -23,10 +23,17 @@ function command(program, args, capture = true) {
   });
 }
 
-function packageAll(args, run = command, release = path.join(root, 'release')) {
-  if (args.some((arg) => arg !== '--sign-macos') || args.length > 1) {
-    throw new Error('Usage: npm run package:all -- [--sign-macos]');
+function packageSelection(args) {
+  const signMacos = args.includes('--sign-macos');
+  const windows = args.includes('--windows');
+  if (args.some((arg) => arg !== '--sign-macos' && arg !== '--windows') || args.length > 1 || (signMacos && windows)) {
+    throw new Error('Usage: npm run package:all -- [--sign-macos|--windows]');
   }
+  return { signMacos, platforms: windows ? 'windows' : 'all' };
+}
+
+function packageAll(args, run = command, release = path.join(root, 'release')) {
+  const selection = packageSelection(args);
   if (run('git', ['status', '--porcelain', '--untracked-files=normal']).trim()) {
     throw new Error('Commit or otherwise remove all local changes before building; GitHub Actions only builds pushed commits');
   }
@@ -37,8 +44,10 @@ function packageAll(args, run = command, release = path.join(root, 'release')) {
   if (commit !== remoteCommit) throw new Error(`Push branch ${branch} before building; its remote commit differs from HEAD`);
 
   const requestId = randomUUID();
-  const signMacos = args.includes('--sign-macos');
-  run('gh', ['workflow', 'run', workflow, '--ref', branch, '-f', `request_id=${requestId}`, '-f', `sign_macos=${signMacos}`], false);
+  run('gh', [
+    'workflow', 'run', workflow, '--ref', branch,
+    '-f', `request_id=${requestId}`, '-f', `sign_macos=${selection.signMacos}`, '-f', `platforms=${selection.platforms}`
+  ], false);
 
   const deadline = Date.now() + 120_000;
   let runId;
@@ -68,4 +77,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { findRun, packageAll };
+module.exports = { findRun, packageAll, packageSelection };

@@ -428,8 +428,9 @@ for arm64 and x64, and a Windows x64 package:
 npm run package:all
 ```
 
-The default macOS build uses an ad hoc signature and is not notarized. Windows builds are unsigned,
+The default macOS build uses an ad hoc signature and is not notarized. GitHub Actions Windows builds are unsigned and include the Visual Studio VC++ runtime DLLs.
 Windows installs Colima inside WSL and bridges its Docker socket to localhost. macOS and Linux still use the Unix socket directly.
+Run `npm run package:windows:ci` to build only the Windows app on GitHub Actions.
 See the [build and packaging guide](docs/packaging.md) for signing, notarization, GitHub Actions setup,
 and Linux desktop entry instructions.
 

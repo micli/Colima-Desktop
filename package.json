@@ -14,6 +14,7 @@
     "package:macos": "npm run build && node scripts/package-app.cjs darwin",
     "package:linux": "npm run build && node scripts/package-app.cjs linux",
     "package:windows": "npm run build && node scripts/package-app.cjs win32",
+    "package:windows:ci": "node scripts/package-all.cjs --windows",
     "package:all": "node scripts/package-all.cjs"
   },
   "repository": {

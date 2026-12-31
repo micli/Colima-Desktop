@@ -36,6 +36,8 @@ Creating an instance installs Colima if missing and checks Lima and the VM's QEM
 Success notices clear automatically without moving the page content. Errors remain visible.
 The selection returns to `default` when the application restarts. Switching instances does not change the host Docker context, but Colima may change it when starting an instance.
 The Containers, Images, Volumes, and Builds pages support Docker and containerd. Containerd operations use the selected instance's `default` namespace; they do not include Kubernetes's `k8s.io` namespace. Both runtimes support logs, metrics, and Docker Hub image search and pulls. Select a container name to view its properties; editing resource limits on containerd requires a nerdctl version that supports the update flags.
+
+Container properties has **Edit container configuration** for the name, network, published ports, mounts, environment, entrypoint, command, and working directory. Applying stops that container and starts it again with the new startup settings under the name you enter. No backup container is kept, and no extra result dialog is shown. Mounted volumes are reused; data that was only in the container writable layer is not kept. CPU and memory can still be updated in place, with an optional restart. Change Compose or Kubernetes containers in their source configuration instead.
 The tray shows the default instance status and can stop a running default instance. Closing the window leaves the app running in the background; quitting does not stop Colima.
 Linux desktop environments need system tray support.
 
@@ -52,7 +54,9 @@ The creation screen provides a copyable Docker command that may contain environm
 Container configuration environment variables are not suitable for secrets. Run only trusted images.
 
 The Images page lets you inspect, run, and delete local images.
+**Run** opens the same configuration dialog as **Create container**, with the selected local image fixed by image ID. Configure port mappings, environment variables, named volumes or bind mounts (including read-only mounts), and an optional command override; the command preview uses the current instance. Containers start by default, or you can clear **Start after creation** to only create one. Errors leave the settings in the dialog for correction and retry.
 Docker may reject deletion of images still used by containers.
+Image details show the image's build history. Long commands wrap to fit the dialog; repeated horizontal whitespace is collapsed for display while original line breaks and command text are retained.
 In a local image row, select **Tag image** to add a reference such as `my-team/app:v2` or `registry.example.com/my-team/app:v2`.
 The original tags stay in place, and the app does not overwrite a local tag that points to another image.
 Select **Push image** and confirm the destination to upload only that row's tag. Add a tag first if the image is untagged.
@@ -79,9 +83,11 @@ The app automatically uses a built-in builder connected to the instance's Docker
 This preference is saved per Colima instance and does not change the Docker CLI context or the Buildx command-line default.
 Build history shows image names and tags when an output digest matches an image in the selected Colima instance.
 If no local image matches, the image columns show a dash. Use the column picker to show the original build name.
+Buildx history does not identify the author, so the table does not show an author column or a "my builds" filter. Select a successful build's image-name link, or the image link in the success message, to open Local images filtered to that exact name and tag. The matching row is focused for subsequent tagging or pushing; clear the search to show other images.
 
 Select **New build** and choose a Dockerfile. Its parent directory becomes the build context, so place a `.dockerignore` there to exclude files from the build.
 Choose `linux/arm64` or `linux/amd64`. **Check Dockerfile** runs Buildx checks without building an image. An image name and tag are required only when building.
+Checks still fetch base-image metadata. If a Docker Hub metadata request fails, checks and builds retry the instance's other configured registry mirrors, then connect directly to Docker Hub. Each switch appears in the output. This uses a temporary BuildKit source policy without editing the Dockerfile, changing the builder, or restarting the instance. Other registries and build-step errors are not retried; an existing `EXPERIMENTAL_BUILDKIT_SOURCE_POLICY` is left unchanged.
 In **Build arguments**, add a name and value for each optional Dockerfile `ARG`. For example, enter `PIP_INDEX_URL` and `https://pypi.org/simple` to pass `--build-arg PIP_INDEX_URL=https://pypi.org/simple` to Buildx.
 The arguments apply to both checks and builds. Do not enter passwords or tokens, because Buildx can retain arguments in its build records.
 Select **Build image** to see live output and load the successful result into the selected Colima instance. Build history refreshes automatically.

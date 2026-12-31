@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { execFile, spawn } from 'node:child_process';
-import { realpath, stat } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ImageInfo } from 'dockerode';
@@ -10,12 +11,15 @@ import { buildLogLimit } from '../../types';
 import type { BuildBuilder, BuildBuilderSelection, BuildHistorySnapshot, BuildMode, BuildRecord, BuildSource } from '../../types';
 import { validImageTag } from '../../containerCreation';
 import { ColimaError, commandEnvironment } from './colimaService';
+import { validRegistryMirror } from '../../registryMirrors';
 
 const executeFile = promisify(execFile);
 const jsonFormat = '{{json .}}';
 
 type CommandRunner = (args: string[], signal?: AbortSignal) => Promise<string>;
-type BuildRunner = (args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void) => Promise<void>;
+type BuildCommand = { file: string; env: NodeJS.ProcessEnv };
+type BuildRunner = (args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void,
+  command?: BuildCommand) => Promise<void>;
 type BuildImage = Pick<ImageInfo, 'Id' | 'RepoTags' | 'RepoDigests'>;
 const attachmentFormat = '{{range .Attachments}}{{println .Type .Digest}}{{end}}';
 const imageIndexTypes = new Set(['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json']);
@@ -29,7 +33,7 @@ export async function dockerfileSource(file: string): Promise<BuildSource> {
 }
 
 export function streamBuild(args: string[], cwd: string, signal: AbortSignal, output: (text: string) => void,
-  command?: { file: string; env: NodeJS.ProcessEnv }): Promise<void> {
+  command?: BuildCommand): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(command?.file ?? 'docker', args, {
       cwd, env: command?.env ?? commandEnvironment(), signal, stdio: ['ignore', 'pipe', 'pipe']
@@ -59,6 +63,13 @@ export function streamBuild(args: string[], cwd: string, signal: AbortSignal, ou
       else reject(new Error(tail.trim() || `Build command exited with ${killedBy ?? code}`));
     });
   });
+}
+
+function failedHubMetadata(log: string): boolean {
+  for (const match of log.matchAll(/^#(\d+) (?:\[internal\] load metadata for |resolve image config for (?:docker-image:\/\/)?)docker\.io\/\S+/gm)) {
+    if (log.includes(`#${match[1]} ERROR:`)) return true;
+  }
+  return false;
 }
 
 function buildId(value: unknown): string {
@@ -346,11 +357,64 @@ export function createBuildService(
       const source = await dockerfileSource(file);
       const selected = await matchedBuilder(socket, preferred, builder, signal);
       signal.throwIfAborted();
-      await runBuild([
+      const args = [
         ...builderArgs(socket, selected), 'buildx', 'build', '--builder', selected.name, '--progress', 'plain', '--platform', `linux/${architecture}`, '--file', source.dockerfile,
         ...buildArgs.flatMap(({ name, value }) => ['--build-arg', `${name}=${value}`]),
         ...(mode === 'check' ? ['--check'] : ['--load', '--tag', `${image}:${tag}`]), '.'
-      ], source.context, signal, output);
+      ];
+      let log = '';
+      const emit = (text: string) => {
+        log = (log + text).slice(-buildLogLimit);
+        output(text);
+      };
+      const env = commandEnvironment();
+      let failure: unknown;
+      try {
+        await runBuild(args, source.context, signal, emit);
+        return;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!failedHubMetadata(log) || env.EXPERIMENTAL_BUILDKIT_SOURCE_POLICY) throw error;
+        failure = error;
+      }
+      const mirrors: unknown = JSON.parse(await runner([...socketArgs(socket), 'info', '--format', '{{json .RegistryConfig.Mirrors}}'], signal));
+      if (mirrors !== null && (!Array.isArray(mirrors) || !mirrors.every(validRegistryMirror))) {
+        throw new Error('Invalid Docker registry mirrors');
+      }
+      const registries = [...new Set((mirrors ?? []).map((mirror: string) => {
+        const url = new URL(mirror);
+        return `${url.host}${url.pathname.replace(/\/+$/, '')}`;
+      }))].filter((registry) => !log.includes(`://${registry}/`) && registry !== 'docker.io');
+      if (!registries.includes('registry-1.docker.io')) registries.push('registry-1.docker.io');
+      const directory = await mkdtemp(path.join(os.tmpdir(), 'colima-build-policy-'));
+      try {
+        const policy = path.join(directory, 'policy.json');
+        for (const registry of registries) {
+          signal.throwIfAborted();
+          await writeFile(policy, JSON.stringify({
+            rules: [{
+              action: 'CONVERT',
+              selector: { identifier: 'docker-image://docker.io/*' },
+              updates: { identifier: `docker-image://${registry}/\${1}` }
+            }]
+          }), { mode: 0o600 });
+          output(`[Colima Desktop] Retrying Docker Hub image sources via ${registry}.\n`);
+          log = '';
+          try {
+            await runBuild(args, source.context, signal, emit, {
+              file: 'docker', env: { ...env, EXPERIMENTAL_BUILDKIT_SOURCE_POLICY: policy }
+            });
+            return;
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!failedHubMetadata(log)) throw error;
+            failure = error;
+          }
+        }
+        throw failure;
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
     },
 
     async validatePreference(socket: string, name: unknown): Promise<string | null> {

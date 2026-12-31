@@ -10,7 +10,7 @@ import { imageName } from './imageUtils';
 import { BridgeError, dialogKeys, localizedError, unwrap, useDismissableDetails } from './uiUtils';
 
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
-type Column = 'image' | 'tag' | 'name' | 'id' | 'builder' | 'duration' | 'created' | 'author';
+type Column = 'image' | 'tag' | 'name' | 'id' | 'builder' | 'duration' | 'created';
 type BuildFilter = 'all' | 'completed' | 'failed';
 type Dialog = 'delete' | 'build';
 
@@ -24,8 +24,7 @@ const columns: { id: Column; label: TranslationKey }[] = [
   { id: 'id', label: 'buildId' },
   { id: 'builder', label: 'buildBuilder' },
   { id: 'duration', label: 'buildDuration' },
-  { id: 'created', label: 'buildCreated' },
-  { id: 'author', label: 'buildAuthor' }
+  { id: 'created', label: 'buildCreated' }
 ];
 
 interface Props {
@@ -38,6 +37,7 @@ interface Props {
   available: boolean;
   missing: boolean;
   architecture: BuildArchitecture | '';
+  onOpenImage(reference: string): void;
 }
 
 function createdTime(record: BuildRecord, locale: Locale): string {
@@ -46,19 +46,27 @@ function createdTime(record: BuildRecord, locale: Locale): string {
 }
 
 function matchesSearch(record: BuildRecord, search: string): boolean {
-  return !search || [record.name, ...record.imageReferences, record.id, record.builder, record.author]
+  return !search || [record.name, ...record.imageReferences, record.id, record.builder]
     .some((value) => value.toLocaleLowerCase().includes(search));
 }
 
-function imageCells(record: BuildRecord, part: 'name' | 'tag') {
+function imageLink(reference: string, label: string, onOpenImage: (reference: string) => void) {
+  return <a className="text-button build-image-link" href="#images" title={reference} aria-label={reference}
+    onClick={(event) => { event.preventDefault(); onOpenImage(reference); }}>{label}</a>;
+}
+
+function imageCells(record: BuildRecord, part: 'name' | 'tag', onOpenImage: (reference: string) => void) {
   if (!record.imageReferences.length) return '—';
   return record.imageReferences.map((reference) => {
     const value = imageName(reference)[part];
-    return <span className="build-image-value" key={reference} title={value ?? undefined}>{value ?? '—'}</span>;
+    return <span className="build-image-value" key={reference} title={value ?? undefined}>
+      {part === 'name' && value && record.status.toLocaleLowerCase() === 'completed'
+        ? imageLink(reference, value, onOpenImage) : value ?? '—'}
+    </span>;
   });
 }
 
-export function Builds({ t, locale, bridge, profile, visible: pageVisible, runtime, available, missing, architecture }: Props) {
+export function Builds({ t, locale, bridge, profile, visible: pageVisible, runtime, available, missing, architecture, onOpenImage }: Props) {
   const columnPicker = useDismissableDetails();
   const [snapshot, setSnapshot] = useState<BuildHistorySnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -69,7 +77,6 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
   const [actionError, setActionError] = useState<LocalizedMessage | null>(null);
   const [notice, setNotice] = useState<LocalizedMessage | null>(null);
   const [query, setQuery] = useState('');
-  const [onlyMine, setOnlyMine] = useState(false);
   const [filter, setFilter] = useState<BuildFilter>('all');
   const [selected, setSelected] = useState<string[]>([]);
   const [visibleColumns, setVisibleColumns] = useState<Column[]>(columns.filter(({ id }) => id !== 'name').map(({ id }) => id));
@@ -141,7 +148,6 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
 
   const search = query.trim().toLocaleLowerCase();
   const filtered = (snapshot?.builds ?? [])
-    .filter((record) => !onlyMine || record.author !== 'N/A')
     .filter((record) => filter === 'all' || (filter === 'completed') === (record.status.toLocaleLowerCase() === 'completed'))
     .filter((record) => matchesSearch(record, search))
     .sort((left, right) => (Date.parse(left.createdAt) - Date.parse(right.createdAt)) * (descending ? -1 : 1));
@@ -154,6 +160,9 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
   const engineReady = available && !!engineStatus && !engineStatus.error;
   const selectedBuilder = snapshot?.selectedBuilder ?? null;
   const builderReady = !!selectedBuilder;
+  const noticeText = notice ? t(notice.key, notice.parameters) : '';
+  const loadedImage = notice?.key === 'buildImageLoaded' ? notice.parameters.image : null;
+  const imageOffset = typeof loadedImage === 'string' ? noticeText.indexOf(loadedImage) : -1;
 
   useEffect(() => {
     if (!pageVisible || !engineReady || builderReady || busy) return;
@@ -163,12 +172,11 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
 
   useEffect(() => {
     const visibleIds = new Set((snapshot?.builds ?? [])
-      .filter((record) => !onlyMine || record.author !== 'N/A')
       .filter((record) => filter === 'all' || (filter === 'completed') === (record.status.toLocaleLowerCase() === 'completed'))
       .filter((record) => matchesSearch(record, search))
       .map((record) => record.id));
     setSelected((previous) => previous.filter((id) => visibleIds.has(id)));
-  }, [snapshot, onlyMine, filter, search]);
+  }, [snapshot, filter, search]);
 
   function closeDialog() {
     setDialog(null);
@@ -206,7 +214,6 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
     setNotice({ key: 'buildImageLoaded', parameters: { image } });
     setQuery('');
     setFilter('all');
-    setOnlyMine(false);
     setSelected([]);
     setPage(0);
     setDescending(true);
@@ -229,7 +236,9 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
       {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
       {snapshot?.imageDetailsError && <div className="notice notice-error" role="alert">{t('errorBuildImageDetails', { detail: snapshot.imageDetailsError })}</div>}
       {actionError && <div className="notice notice-error" role="alert">{t(actionError.key, actionError.parameters)}</div>}
-      {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
+      {notice && <div className="notice" role="status">{typeof loadedImage === 'string' && imageOffset >= 0
+        ? <>{noticeText.slice(0, imageOffset)}{imageLink(loadedImage, loadedImage, onOpenImage)}{noticeText.slice(imageOffset + loadedImage.length)}</>
+        : noticeText}</div>}
       {missing ? <div className="notice" role="status">{t('noInstances')}</div> : !available && !loading && <div className="notice" role="status">{t(runtime === 'containerd' ? 'containerdBuildUnavailable' : 'buildLocalUnavailable')}</div>}
       {engineReady && !selectedBuilder && !loading && !loadError && <div className="notice" role="status">{t('settingsNoBuilders')}</div>}
       {snapshot?.preferredBuilder && snapshot.preferredBuilder !== selectedBuilder && engineReady &&
@@ -268,10 +277,6 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
         </button>
         <button className="button button-icon" type="button" title={t('refreshBuildHistory')} aria-label={t('refreshBuildHistory')} disabled={!bridge || busy || !runtime}
           onClick={() => { setEngineRequest((previous) => previous + 1); void refresh(); }}><Icon name="refresh" /></button>
-        <label className="build-mine-toggle"><input type="checkbox" checked={onlyMine} onChange={(event) => {
-          setOnlyMine(event.currentTarget.checked);
-          setPage(0);
-        }} /><span>{t('showOnlyMyBuilds')}</span></label>
         {selected.length > 0 && <span className="selection-count">{t('selectedBuilds', { count: selected.length })}</span>}
         {selected.length > 0 && <button className="row-action danger" type="button" disabled={busy} onClick={() => setDialog('delete')}>{t('deleteBuilds')}</button>}
       </div>
@@ -298,14 +303,13 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
               <td><span className={`build-status-icon${record.status.toLocaleLowerCase() === 'completed' ? ' success' : ' failed'}`} role="img" aria-label={`${t('buildStatus')}: ${record.status}`}>
                 <Icon name={record.status.toLocaleLowerCase() === 'completed' ? 'check' : 'close'} />
               </span></td>
-              {visibleColumns.includes('image') && <td className="instance-name">{imageCells(record, 'name')}</td>}
-              {visibleColumns.includes('tag') && <td>{imageCells(record, 'tag')}</td>}
+              {visibleColumns.includes('image') && <td className="instance-name">{imageCells(record, 'name', onOpenImage)}</td>}
+              {visibleColumns.includes('tag') && <td>{imageCells(record, 'tag', onOpenImage)}</td>}
               {visibleColumns.includes('name') && <td>{record.name}</td>}
               {visibleColumns.includes('id') && <td className="font-mono">{record.id.slice(0, 8)}</td>}
               {visibleColumns.includes('builder') && <td><span className="build-builder-label">{record.builder}</span></td>}
               {visibleColumns.includes('duration') && <td>{record.duration}</td>}
               {visibleColumns.includes('created') && <td>{createdTime(record, locale)}</td>}
-              {visibleColumns.includes('author') && <td>{record.author}</td>}
               <td><button className="row-action danger build-delete-action" type="button" title={t('deleteBuilds')} aria-label={t('actionLabel', { action: t('deleteBuilds'), name: record.name })}
                 disabled={busy} onClick={() => { setSelected([record.id]); setDialog('delete'); }}><Icon name="trash" /></button></td>
             </tr>)}

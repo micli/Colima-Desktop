@@ -9,7 +9,9 @@ import Docker from 'dockerode';
 import { ContainerCreationError, validateContainerCreate, validateContainerPorts, validateHubQuery, validHubRepository, validImageTag } from '../../containerCreation';
 import { errorDetail } from '../../errors';
 import { taggedImageReference } from '../../imageReferences';
+import { checkedConfiguration, configurationFromInspect, rejectStaticAddresses } from './containerInspect';
 import { ColimaError, commandEnvironment } from './colimaService';
+import { restartWithConfiguration } from './containerReconfigure';
 import type { ContainerCreateResult, ContainerCreateStage, ContainerImage, ContainerMetrics, ContainerProperties, ContainerResourceChanges, ContainerResources, ContainerResourceUpdateResult, ContainerSummary, HubImage, ImageHistoryEntry, ImageSummary, ImageTarget, ImageTransferProgress } from '../../types';
 
 export class ContainerStartError extends Error {
@@ -454,6 +456,48 @@ export function createDockerService(socketPath = defaultDockerSocket) {
 
     async containerProperties(id: unknown): Promise<ContainerProperties> {
       return containerPropertiesFromInspect(await docker.getContainer(containerId(id)).inspect());
+    },
+
+    async containerConfiguration(id: unknown) {
+      return configurationFromInspect(await docker.getContainer(containerId(id)).inspect());
+    },
+
+    async reconfigureContainer(value: unknown, input: unknown): Promise<void> {
+      const id = containerId(value);
+      const container = docker.getContainer(id);
+      const info = await container.inspect();
+      const current = configurationFromInspect(info);
+      const next = checkedConfiguration(input, current);
+      validatePortBindings(next.ports);
+      rejectStaticAddresses(info.NetworkSettings);
+      const exposed: Record<string, object> = Object.fromEntries(next.exposedPorts.map((port) => [port, {}]));
+      const portBindings: Record<string, { HostIp: string; HostPort: string }[]> = {};
+      for (const port of next.ports) {
+        const key = `${port.containerPort}/${port.protocol}`;
+        exposed[key] = {};
+        (portBindings[key] ??= []).push({ HostIp: port.hostIp, HostPort: port.hostPort === null ? '' : String(port.hostPort) });
+      }
+      const endpoints = info.NetworkSettings.Networks;
+      const options: Docker.ContainerCreateOptions = {
+        ...info.Config, name: next.name, Image: current.imageId, Env: next.environment, Cmd: next.command,
+        Entrypoint: next.entrypoint.length ? next.entrypoint : [''], WorkingDir: next.workingDirectory, ExposedPorts: exposed,
+        HostConfig: {
+          ...info.HostConfig, NetworkMode: next.networkMode, PublishAllPorts: next.publishAllPorts,
+          PortBindings: portBindings, Binds: [], VolumesFrom: [],
+          Mounts: next.mounts.map((mount) => ({ Type: mount.type, Source: mount.source, Target: mount.target, ReadOnly: mount.readOnly }))
+        },
+        ...(next.networkMode === current.networkMode ? {
+          NetworkingConfig: { EndpointsConfig: Object.fromEntries(Object.entries(endpoints).map(([name, endpoint]) =>
+            [name, { Aliases: endpoint.Aliases, Links: endpoint.Links }])) }
+        } : {})
+      };
+      await restartWithConfiguration(id, current, next, {
+        stop: () => container.stop(),
+        rename: (target, name) => docker.getContainer(target).rename({ name }),
+        create: async () => containerId((await docker.createContainer(options)).id),
+        start: (target) => docker.getContainer(target).start(),
+        remove: (target) => docker.getContainer(target).remove({ force: true, v: false })
+      });
     },
 
     async updateContainerResources(id: unknown, expected: unknown, value: unknown): Promise<ContainerResourceUpdateResult> {

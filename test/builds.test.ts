@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -192,6 +192,133 @@ test('refuses to send the build context to a builder with a different endpoint',
   async () => { assert.fail('Buildx must not receive the Dockerfile'); });
   await assert.rejects(service.runDockerfile('check', file,
     { architecture: 'arm64', builder: 'custom', buildArgs: [] }, socket, 'custom', new AbortController().signal, () => {}), BuildTargetError);
+});
+
+for (const mode of ['check', 'build'] as const) {
+  test(`retries ${mode} metadata failures using remaining instance mirrors without changing the source or target`, async (t) => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'colima-build-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const file = path.join(directory, 'Dockerfile');
+    const contents = 'ARG BASE=nginx:alpine\nFROM ${BASE} AS base\nFROM base\n';
+    await writeFile(file, contents);
+    const socket = path.join(directory, 'docker.sock');
+    await writeFile(socket, '');
+    const commands: string[][] = [];
+    const policies: string[] = [];
+    const log: string[] = [];
+    const controller = new AbortController();
+    const discovery = localCommands(socket, async () => assert.fail('Unexpected command'));
+    const service = createBuildService(async (args, signal) => {
+      if (args[2] !== 'info') return discovery(args);
+      assert.deepEqual(args, ['--host', `unix://${socket}`, 'info', '--format', '{{json .RegistryConfig.Mirrors}}']);
+      assert.equal(signal, controller.signal);
+      return JSON.stringify(['https://first.example/', 'https://second.example/', 'https://second.example', 'https://third.example']);
+    }, async (args, cwd, signal, emit, command) => {
+      commands.push(args);
+      assert.equal(cwd, directory);
+      assert.equal(signal, controller.signal);
+      if (command) {
+        const policy = command.env.EXPERIMENTAL_BUILDKIT_SOURCE_POLICY;
+        assert.ok(policy);
+        policies.push(policy);
+        const registry = commands.length === 2 ? 'second.example' : 'third.example';
+        assert.deepEqual(JSON.parse(await readFile(policy, 'utf8')), {
+          rules: [{
+            action: 'CONVERT',
+            selector: { identifier: 'docker-image://docker.io/*' },
+            updates: { identifier: `docker-image://${registry}/\${1}` }
+          }]
+        });
+        if (commands.length === 3) return;
+      }
+      emit('#2 [internal] load metadata for docker.io/library/nginx:alpine\n');
+      emit('#2 ERROR: failed to copy: https://first.example/v2/library/nginx/manifests/latest: 403 Forbidden\n');
+      throw new Error('failed to resolve source metadata');
+    });
+    const options = { architecture: 'arm64', builder: 'colima', image: 'demo/web', tag: 'v1',
+      buildArgs: [{ name: 'BASE', value: 'nginx:alpine' }] };
+    await service.runDockerfile(mode, file, options, socket, null, controller.signal, (text) => log.push(text));
+    assert.equal(commands.length, 3);
+    assert.deepEqual(commands[1], commands[0]);
+    assert.deepEqual(commands[2], commands[0]);
+    assert.ok(commands[0]?.includes(mode === 'check' ? '--check' : '--load'));
+    assert.equal(await readFile(file, 'utf8'), contents);
+    assert.match(log.join(''), /Retrying Docker Hub image sources via second.example/);
+    assert.match(log.join(''), /Retrying Docker Hub image sources via third.example/);
+    for (const policy of policies) await assert.rejects(stat(policy), { code: 'ENOENT' });
+  });
+}
+
+test('tries the official registry last and surfaces the final failure', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'colima-build-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'Dockerfile');
+  await writeFile(file, 'FROM nginx:alpine\n');
+  const socket = path.join(directory, 'docker.sock');
+  await writeFile(socket, '');
+  const discovery = localCommands(socket, async () => assert.fail('Unexpected command'));
+  const registries: string[] = [];
+  const service = createBuildService(async (args) => args[2] === 'info'
+    ? JSON.stringify(['https://first.example']) : discovery(args), async (_args, _cwd, _signal, emit, command) => {
+    if (command) {
+      const policy = command.env.EXPERIMENTAL_BUILDKIT_SOURCE_POLICY;
+      assert.ok(policy);
+      registries.push(JSON.parse(await readFile(policy, 'utf8')).rules[0].updates.identifier);
+    }
+    emit('#2 [internal] load metadata for docker.io/library/nginx:alpine\n#2 ERROR: registry unavailable\n');
+    throw new Error(command ? `Failed via ${registries.at(-1)}` : 'Initial failure');
+  });
+  await assert.rejects(service.runDockerfile('check', file, { architecture: 'arm64', builder: 'colima', buildArgs: [] },
+    socket, null, new AbortController().signal, () => {}), /Failed via docker-image:\/\/registry-1.docker.io/);
+  assert.deepEqual(registries, ['docker-image://first.example/${1}', 'docker-image://registry-1.docker.io/${1}']);
+});
+
+test('does not retry build-step errors, other registries, or canceled metadata requests', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'colima-build-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'Dockerfile');
+  await writeFile(file, 'FROM nginx:alpine\n');
+  const socket = path.join(directory, 'docker.sock');
+  await writeFile(socket, '');
+  for (const log of [
+    '#2 [internal] load metadata for docker.io/library/nginx:alpine\n#2 DONE\n#4 ERROR: RUN failed\n',
+    '#2 [internal] load metadata for private.example/nginx:alpine\n#2 ERROR: access denied\n',
+    '#2 [internal] load metadata for docker.io/library/nginx:alpine\n#2 ERROR: canceled\n'
+  ]) {
+    const controller = new AbortController();
+    const service = createBuildService(localCommands(socket, async () => assert.fail('Must not query mirrors')), async (_args, _cwd, _signal, emit) => {
+      emit(log);
+      if (log.includes('canceled')) controller.abort(new Error('Canceled by user'));
+      throw new Error('Original failure');
+    });
+    await assert.rejects(service.runDockerfile('check', file, { architecture: 'arm64', builder: 'colima', buildArgs: [] },
+      socket, null, controller.signal, () => {}), log.includes('canceled') ? /Canceled by user/ : /Original failure/);
+  }
+});
+
+test('cleans the retry policy when a running retry is canceled', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'colima-build-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'Dockerfile');
+  await writeFile(file, 'FROM nginx:alpine\n');
+  const socket = path.join(directory, 'docker.sock');
+  await writeFile(socket, '');
+  const controller = new AbortController();
+  let policy: string | undefined;
+  const discovery = localCommands(socket, async () => assert.fail('Unexpected command'));
+  const service = createBuildService(async (args) => args[2] === 'info' ? '[]' : discovery(args),
+    async (_args, _cwd, _signal, emit, command) => {
+      if (command) {
+        policy = command.env.EXPERIMENTAL_BUILDKIT_SOURCE_POLICY;
+        controller.abort(new Error('Canceled retry'));
+      }
+      emit('#2 [internal] load metadata for docker.io/library/nginx:alpine\n#2 ERROR: unavailable\n');
+      throw new Error('Metadata failure');
+    });
+  await assert.rejects(service.runDockerfile('check', file, { architecture: 'arm64', builder: 'colima', buildArgs: [] },
+    socket, null, controller.signal, () => {}), /Canceled retry/);
+  assert.ok(policy);
+  await assert.rejects(stat(policy), { code: 'ENOENT' });
 });
 
 test('reports malformed history without losing the selected builder', async () => {

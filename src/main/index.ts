@@ -588,6 +588,24 @@ if (lockError !== null) {
       throw new ColimaError('errorContainerProperties', { detail: errorDetail(error) });
     }
   }));
+  ipcMain.handle('docker:container-configuration', (_event, id: unknown) => respond(async () => {
+    try {
+      return await resources().containerConfiguration(id);
+    } catch (error) {
+      throw new ColimaError('errorContainerReconfigure', { detail: errorDetail(error) });
+    }
+  }));
+  ipcMain.handle('docker:reconfigure-container', (_event, id: unknown, configuration: unknown) => respond(async () => {
+    if (actionInProgress) throw new ColimaError('errorBusy');
+    actionInProgress = true;
+    try {
+      await resources().reconfigureContainer(id, configuration);
+    } catch (error) {
+      throw new ColimaError('errorContainerReconfigure', { detail: errorDetail(error) });
+    } finally {
+      actionInProgress = false;
+    }
+  }));
   ipcMain.handle('docker:update-container-resources', (_event, id: unknown, expected: unknown, changes: unknown) => respond(async () => {
     if (actionInProgress) throw new ColimaError('errorBusy');
     actionInProgress = true;

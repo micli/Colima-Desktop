@@ -190,6 +190,17 @@ export interface ContainerCreateResult {
   started: boolean;
 }
 
+export interface ContainerConfiguration extends Omit<ContainerCreateRequest, 'image'> {
+  image: string;
+  imageId: string;
+  revision: string;
+  networkMode: string;
+  publishAllPorts: boolean;
+  exposedPorts: string[];
+  entrypoint: string[];
+  workingDirectory: string;
+}
+
 export interface VolumeContainerRef {
   containerId: string;
   containerName: string;
@@ -371,6 +382,8 @@ export interface DesktopBridge {
   containerMetrics(): Promise<ColimaResult<ContainerMetrics>>;
   containerImage(id: string): Promise<ColimaResult<ContainerImage>>;
   containerProperties(id: string): Promise<ColimaResult<ContainerProperties>>;
+  containerConfiguration(id: string): Promise<ColimaResult<ContainerConfiguration>>;
+  reconfigureContainer(id: string, configuration: ContainerConfiguration): Promise<ColimaResult<void>>;
   updateContainerResources(id: string, expected: ContainerResources, changes: ContainerResourceChanges): Promise<ColimaResult<ContainerResourceUpdateResult>>;
   performContainer(action: ContainerAction, id: string): Promise<ColimaResult<void>>;
   validateContainerPorts(ports: ContainerCreateRequest['ports']): Promise<ColimaResult<void>>;

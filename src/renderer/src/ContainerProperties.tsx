@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
-import type { ContainerProperties as Properties, ContainerResourceChanges, ContainerResources, ContainerSummary, DesktopBridge, LocalizedMessage } from '../../types';
+import type { ContainerConfiguration, ContainerProperties as Properties, ContainerResourceChanges, ContainerResources, ContainerSummary, DesktopBridge, LocalizedMessage } from '../../types';
+import { CreateContainer } from './CreateContainer';
 import { dialogKeys, localizedError, tabListKeys, unwrap } from './uiUtils';
 
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
@@ -53,6 +54,7 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [notice, setNotice] = useState<TranslationKey | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [configuration, setConfiguration] = useState<ContainerConfiguration | null>(null);
   const mounted = useRef(false);
   const working = useRef(false);
   const loadRequest = useRef(0);
@@ -219,13 +221,36 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
 
   const disabled = busy || saving || loading;
   const visibleTabs = tabs.filter((item) => resources || item.id !== 'resources');
+  async function openEditor() {
+    if (working.current || busy || (dirty && !window.confirm(t('settingsDiscard')))) return;
+    working.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      const initial = unwrap(await bridge.containerConfiguration(container.id));
+      if (mounted.current) setConfiguration(initial);
+    } catch (reason) {
+      if (mounted.current) setError(localizedError(reason));
+    } finally {
+      working.current = false;
+      if (mounted.current) setSaving(false);
+    }
+  }
+  if (configuration) return <CreateContainer t={t} bridge={bridge} busy={busy} socketPath={null}
+    editing={{ initial: configuration, apply: (next) => bridge.reconfigureContainer(container.id, next), onApplied: () => {
+      onRefresh();
+      onClose();
+    } }} onClose={() => {
+      setConfiguration(null);
+      window.requestAnimationFrame(() => document.getElementById('properties-edit-configuration')?.focus());
+    }} />;
   return <>
     <div className="dialog-backdrop" inert={confirmRestart} onKeyDown={(event) => dialogKeys(event, close)}>
       <div className="confirm-dialog create-container-dialog container-properties-dialog" role="dialog" aria-modal="true" aria-labelledby="container-properties-title">
         <form noValidate onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <h2 id="container-properties-title">{t('containerPropertiesTitle', { name: container.name })}</h2>
           {details && <p>{t(resources ? 'containerPropertiesDescription' : 'containerPropertiesReadOnly')}</p>}
-          {resources && (container.project || container.namespace) && <div className="create-warning container-properties-managed">{t('containerPropertiesManaged')}</div>}
+          {resources && (container.project || container.namespace && container.namespace !== 'default') && <div className="create-warning container-properties-managed">{t('containerPropertiesManaged')}</div>}
           {details && <>
             <div className="image-tabs create-tabs" role="tablist" aria-label={t('containerPropertiesTitle', { name: container.name })} onKeyDown={tabListKeys}>
               {visibleTabs.map((item) => <button key={item.id} id={`properties-tab-${item.id}`} type="button" role="tab"
@@ -306,6 +331,8 @@ export function ContainerProperties({ container, bridge, t, busy, onRefresh, onC
           <div className="dialog-actions">
             {(needsReload || !details && !loading) && <button id="properties-reload" type="button" className="button" disabled={disabled} onClick={reload}>{t('containerPropertiesReload')}</button>}
             <button ref={closeButton} type="button" className="button" autoFocus disabled={saving} onClick={close}>{t('close')}</button>
+            {details && <button id="properties-edit-configuration" type="button" className="button" disabled={disabled || needsReload}
+              onClick={() => void openEditor()}>{t('editContainerConfiguration')}</button>}
             {resources && <button id="properties-save" type="submit" className="button button-primary" disabled={disabled || needsReload || !dirty}>{t('saveEntry')}</button>}
           </div>
         </form>

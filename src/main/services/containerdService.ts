@@ -5,7 +5,9 @@ import { errorDetail } from '../../errors';
 import { taggedImageReference } from '../../imageReferences';
 import type { ContainerCreateStage, ContainerImage, ContainerMetrics, ContainerProperties, ContainerResourceChanges, ContainerResources, ContainerResourceUpdateResult, ContainerSummary, ImageHistoryEntry, ImageSummary, ImageTransferProgress } from '../../types';
 import { ColimaError } from './colimaService';
+import { checkedConfiguration, configurationFromInspect, rejectStaticAddresses } from './containerInspect';
 import { containerPropertiesFromInspect, containerResources, ContainerStartError, validateContainerResourceChanges, validateExpectedResources, validatePortBindings } from './dockerService';
+import { restartWithConfiguration } from './containerReconfigure';
 
 type Runner = (args: string[], timeout?: number, progress?: (line: string) => void) => Promise<string>;
 export type RegistryCredentials = { username: string; password: string };
@@ -76,6 +78,16 @@ function transferProgress(line: string): ImageTransferProgress {
   const total = bytes(`${match[5]}${match[6]}`);
   const layer = match[1];
   return { status: match[2] ?? line, layer, ...(current <= total && total > 0 ? { current, total } : {}) };
+}
+
+function pinnedImage(info: Record<string, unknown>): string {
+  if (typeof info.Image === 'string' && /^sha256:[a-f0-9]{64}$/.test(info.Image)) return info.Image;
+  const config = object(info.Config);
+  const labels = config.Labels == null ? {} : object(config.Labels);
+  const digest = labels['nerdctl/image'] ?? labels.ImageDigest;
+  const match = typeof digest === 'string' ? /sha256:[a-f0-9]{64}/.exec(digest) : null;
+  if (!match) throw new Error('The original image ID is unavailable');
+  return match[0];
 }
 
 function portList(value: unknown): ContainerSummary['ports'] {
@@ -242,6 +254,42 @@ export function createContainerdService(run: Runner, runAuthenticated?: Authenti
       const details = containerPropertiesFromInspect(info, true);
       const digest = /(?:^|@)(sha256:[a-f0-9]{64})$/.exec(details.imageId)?.[1];
       return { ...details, imageId: digest ?? '', resources: editable ? inspectResources(info) : null };
+    },
+    async containerConfiguration(id: unknown) {
+      const info = await inspectContainer(id);
+      info.Image = pinnedImage(info);
+      return configurationFromInspect(info);
+    },
+    async reconfigureContainer(value: unknown, input: unknown): Promise<void> {
+      const id = containerdContainerId(value);
+      const info = await inspectContainer(id);
+      info.Image = pinnedImage(info);
+      const current = configurationFromInspect(info);
+      const next = checkedConfiguration(input, current);
+      validatePortBindings(next.ports);
+      rejectStaticAddresses(info.NetworkSettings);
+      const config = object(info.Config);
+      const host = object(info.HostConfig);
+      const { options } = containerCreateArguments({ ...next, image: { source: 'local', id: current.imageId } });
+      const args = ['create', '--pull=never', ...options.flat(), `--network=${next.networkMode}`, `--entrypoint=${next.entrypoint[0] ?? ''}`];
+      if (next.workingDirectory) args.push(`--workdir=${next.workingDirectory}`);
+      if (typeof host.CpuShares === 'number' && host.CpuShares > 0) args.push(`--cpu-shares=${host.CpuShares}`);
+      if (typeof host.Memory === 'number' && host.Memory > 0) args.push(`--memory=${host.Memory}`);
+      const policy = host.RestartPolicy == null ? {} : object(host.RestartPolicy);
+      if (typeof policy.Name === 'string' && policy.Name && policy.Name !== 'no') {
+        const retries = policy.Name === 'on-failure' && typeof policy.MaximumRetryCount === 'number' && policy.MaximumRetryCount > 0
+          ? `:${policy.MaximumRetryCount}` : '';
+        args.push(`--restart=${policy.Name}${retries}`);
+      }
+      if (typeof config.User === 'string' && config.User) args.push(`--user=${config.User}`);
+      args.push('--', current.imageId, ...next.entrypoint.slice(1), ...next.command);
+      await restartWithConfiguration(id, current, next, {
+        stop: () => run(['stop', '--', id], 120_000).then(() => undefined),
+        rename: (target, name) => run(['rename', '--', target, name]).then(() => undefined),
+        create: async () => containerdContainerId((await run(args, 120_000)).trim()),
+        start: (target) => run(['start', '--', target], 120_000).then(() => undefined),
+        remove: (target) => run(['rm', '--force', '--', target], 120_000).then(() => undefined)
+      });
     },
     async updateContainerResources(value: unknown, expected: unknown, input: unknown): Promise<ContainerResourceUpdateResult> {
       const id = containerdContainerId(value);

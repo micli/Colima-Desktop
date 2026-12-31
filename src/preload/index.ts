@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BuildBuilderSelection, BuildHistorySnapshot, BuildOutcome, BuildSource, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, ImageTransferProgress, ProfileCreateDefaults, TerminalEvent, VolumeSizeReport, VolumeSnapshot } from '../types';
+import type { BuildBuilderSelection, BuildHistorySnapshot, BuildOutcome, BuildSource, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerConfiguration, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, ImageTransferProgress, ProfileCreateDefaults, TerminalEvent, VolumeSizeReport, VolumeSnapshot } from '../types';
 
 export type { ColimaAction, ColimaInstallResult, ColimaResult, ColimaSnapshot, ContainerSummary, DesktopBridge } from '../types';
 
@@ -57,6 +57,8 @@ const desktop: DesktopBridge = {
   containerMetrics: () => invoke<ColimaResult<ContainerMetrics>>('docker:metrics'),
   containerImage: (id) => invoke<ColimaResult<ContainerImage>>('docker:image', id),
   containerProperties: (id) => invoke<ColimaResult<ContainerProperties>>('docker:container-properties', id),
+  containerConfiguration: (id) => invoke<ColimaResult<ContainerConfiguration>>('docker:container-configuration', id),
+  reconfigureContainer: (id, configuration) => invoke<ColimaResult<void>>('docker:reconfigure-container', id, configuration),
   updateContainerResources: (id, expected, changes) => invoke<ColimaResult<ContainerResourceUpdateResult>>('docker:update-container-resources', id, expected, changes),
   performContainer: (action, id) => invoke<ColimaResult<void>>('docker:perform', action, id),
   validateContainerPorts: (ports) => invoke<ColimaResult<void>>('docker:validate-container-ports', ports),

@@ -291,7 +291,7 @@ th:last-child, td:last-child { padding-right: 12px; text-align: right; }
 .image-history h3 { font-size: 13px; }
 .image-history-list { max-height: 36vh; overflow: auto; margin: 12px 0 0; padding: 0; list-style: none; }
 .image-history-list li { padding: 10px 0; border-top: 1px solid #e6eaf0; font-size: 12px; }
-.image-history-list pre { margin: 6px 0 0; font: 12px/1.5 Menlo, Monaco, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.image-history-list pre { margin: 6px 0 0; font: 12px/1.5 Menlo, Monaco, Consolas, monospace; white-space: pre-line; overflow-wrap: anywhere; }
 .create-container-dialog { display: flex; flex-direction: column; width: min(850px, 100%); height: min(680px, 90vh); max-height: 90vh; overflow: hidden; }
 .create-container-dialog > form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .create-tabs { flex: 0 0 auto; gap: 14px; overflow-x: auto; margin: 14px 0 0; }
@@ -440,8 +440,6 @@ th.actions-header, th.actions-column.actions-header { text-align: left; }
 .build-column-picker summary::-webkit-details-marker { display: none; }
 .build-column-picker .popup-menu { left: 0; right: auto; }
 .build-sort svg { color: #2865d8; }
-.build-mine-toggle { display: inline-flex; align-items: center; gap: 8px; margin-left: 7px; color: #68768a; font-size: 12px; cursor: pointer; }
-.build-mine-toggle input { width: 16px; height: 16px; accent-color: #2565e5; }
 .build-table td:first-child, .build-table th:first-child { width: 38px; }
 .build-table td:nth-child(2), .build-table th:nth-child(2) { width: 32px; }
 .build-status-icon { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; }
@@ -450,6 +448,10 @@ th.actions-header, th.actions-column.actions-header { text-align: left; }
 .build-status-icon.failed { color: #c74048; }
 .build-builder-label { color: #2865d8; }
 .build-image-value { display: block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
+.build-image-link { max-width: 100%; font-size: inherit; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.build-image-link:focus-visible { outline: 3px solid #86afff; outline-offset: -2px; }
+.image-target-row { background: #edf3ff; }
+.image-target-row:focus-visible { outline: 3px solid #86afff; outline-offset: -3px; }
 .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .build-delete-action { display: inline-flex; align-items: center; justify-content: center; width: 31px; padding: 0; }
 .build-delete-action svg { width: 15px; height: 15px; }
@@ -583,7 +585,8 @@ th.actions-header, th.actions-column.actions-header { text-align: left; }
   .image-form-label input { color: #edf2fa; border-color: #485364; }
   .build-selected-builder strong, .build-builder-option strong { color: #edf2fa; }
   .build-history-banner { color: #dacbff; background: #322847; }
-  .build-mine-toggle, .build-pagination { color: #b7c1d0; }
+  .build-pagination { color: #b7c1d0; }
+  .image-target-row { background: #20324b; }
   .build-pagination select { color: #c9d8ef; background: #292f3a; border-color: #485364; }
   .build-builder-option { border-color: #485364; }
   .create-section, .hub-results, .hub-result + .hub-result, .dockerfile-build-dialog .dialog-actions { border-color: #485364; }

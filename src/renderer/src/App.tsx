@@ -176,6 +176,7 @@ export function App() {
   const hubAccountRevision = useRef(0);
   const [volumesVisited, setVolumesVisited] = useState(false);
   const [requestedContainerId, setRequestedContainerId] = useState<string | null>(null);
+  const [requestedImage, setRequestedImage] = useState<{ profile: string; reference: string } | null>(null);
   const contentRef = useRef<HTMLElement>(null);
   const terminalToggle = useRef<HTMLButtonElement>(null);
   const terminal = useTerminalPanel(desktop.activeProfile);
@@ -268,6 +269,7 @@ export function App() {
 
   function navigate(nextPage: 'instances' | 'containers' | 'images' | 'volumes' | 'builds') {
     if (nextPage === 'volumes') setVolumesVisited(true);
+    if (nextPage !== 'images') setRequestedImage(null);
     setPage(nextPage);
     contentRef.current?.scrollTo({ top: 0 });
   }
@@ -275,6 +277,11 @@ export function App() {
   function openContainer(id: string) {
     setRequestedContainerId(id);
     navigate('containers');
+  }
+
+  function openImage(reference: string) {
+    setRequestedImage({ profile: desktop.activeProfile, reference });
+    navigate('images');
   }
 
   return (
@@ -489,14 +496,17 @@ export function App() {
                 openShell={resourceAvailable && window.desktop && terminal.canAdd ? terminal.add : undefined} />
             </div>
             {page === 'images' && <Images key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={resourceAvailable} containerd={containerd}
+              requestedImageReference={requestedImage?.profile === desktop.activeProfile ? requestedImage.reference : null}
+              onRequestedImageHandled={() => setRequestedImage(null)}
               loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} missing={missingInstance}
-              busy={busy} onScopeLock={setScopeLocked} runImage={desktop.runImage} pushImage={desktop.pushImage} onContainerChanged={desktop.refresh} hubAccount={hubAccount}
+              busy={busy} onScopeLock={setScopeLocked} create={desktop.createContainer} pushImage={desktop.pushImage} hubAccount={hubAccount}
+              socketPath={dockerAvailable ? desktop.socketPath : null} containerdProfile={containerd ? desktop.activeProfile : undefined}
               onHubSignIn={() => setHubOpen(true)} pullHubImage={desktop.pullHubImage} pullPublicHubImage={desktop.pullPublicHubImage} />}
             {volumesVisited && <div hidden={page !== 'volumes'}><Volumes key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={volumesAvailable}
               containerd={containerd} visible={page === 'volumes'} loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} missing={missingInstance} busy={busy}
               onScopeLock={setScopeLocked} onOpenContainer={openContainer} /></div>}
             {page === 'builds' && <Builds key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} profile={desktop.activeProfile} visible={!settingsOpen}
-              runtime={runtime} available={resourceAvailable} missing={missingInstance} architecture={buildArchitecture} />}
+              runtime={runtime} available={resourceAvailable} missing={missingInstance} architecture={buildArchitecture} onOpenImage={openImage} />}
           </div>
         </main>
       </div>

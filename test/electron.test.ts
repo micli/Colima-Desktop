@@ -1844,11 +1844,13 @@ test('Electron displays container properties and safely updates resources', {
   let failInspect = false;
   let failRestart = false;
   let restarts = 0;
+  const mutations: string[] = [];
   const server = http.createServer((request, response) => {
     let body = '';
     request.on('data', (chunk: Buffer) => { body += chunk.toString(); });
     request.on('end', () => {
       const url = new URL(request.url ?? '', 'http://localhost');
+      if (request.method === 'POST' || request.method === 'DELETE') mutations.push(`${request.method} ${url.pathname}`);
       response.setHeader('Content-Type', 'application/json');
       if (url.pathname === '/containers/json') {
         response.end(JSON.stringify([{ Id: id, Names: ['/web'], Image: 'nginx:1.25', ImageID: imageId,
@@ -1929,6 +1931,7 @@ test('Electron displays container properties and safely updates resources', {
   await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#container-rows .container-name-link')"), 'container name');
   await window.evaluate("document.querySelector('#container-rows .container-name-link').click()");
   await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#properties-tab-image')"), 'container properties');
+  assert.equal(await window.evaluate("document.querySelector('#properties-edit-configuration').textContent"), 'Edit container configuration');
   await window.send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 680, deviceScaleFactor: 1, mobile: false });
   const layout = await window.evaluate<{ panelHeight: number; footerBottom: number; viewportHeight: number }>(`(() => ({
     panelHeight: document.querySelector('.container-properties-dialog .create-tab-panel').clientHeight,
@@ -2049,6 +2052,9 @@ test('Electron displays container properties and safely updates resources', {
   assert.equal(await window.evaluate<boolean>("!!document.querySelector('#container-properties-title')"), true);
   await window.evaluate("window.confirm = () => true; document.querySelector('.container-properties-dialog .dialog-actions button:not(#properties-reload)').click()");
   await waitFor(() => window.evaluate<boolean>("!document.querySelector('#container-properties-title')"), 'closed container properties');
+  assert.ok(mutations.length > 0);
+  assert.ok(mutations.every((request) => request === `POST /containers/${id}/update` || request === `POST /containers/${id}/restart`),
+    `Property changes must only update or restart the original container: ${mutations.join(', ')}`);
   await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#container-rows .container-name-link') && !!document.querySelector('.container-overview small')?.textContent"), 'refreshed container list');
   failInspect = true;
   await window.evaluate("document.querySelector('#container-rows .container-name-link').click()");
@@ -2172,7 +2178,7 @@ test('Electron searches, pulls, and manages images and displays build history', 
   let pullMode: 'hold' | 'error' | 'success' = 'hold';
   const pendingPull: { response: http.ServerResponse | null } = { response: null };
   let containerCreates = 0;
-  const historyCommand = `RUN echo '${'x'.repeat(500)}' && echo '<script>alert(1)</script>'\nsecond line`;
+  const historyCommand = `RUN\t    echo '${'x'.repeat(500)}'     && echo '<script>alert(1)</script>'\nsecond line`;
   const history = [{ Created: 1700000000, CreatedBy: historyCommand, Size: 1024 }, { Created: 0, CreatedBy: '', Size: 0 }];
   const historyRequests: string[] = [];
   const pendingHistory: { response: http.ServerResponse | null } = { response: null };
@@ -2321,7 +2327,13 @@ test('Electron searches, pulls, and manages images and displays build history', 
   assert.match(await window.evaluate<string>("document.querySelector('[role=dialog]').textContent"), /linux\/arm64/);
   assert.equal(await window.evaluate<number>("document.querySelectorAll('.image-history-list li').length"), 2);
   assert.equal(await window.evaluate<boolean>("!!document.querySelector('.image-history-list script')"), false);
-  assert.ok(await window.evaluate<boolean>("document.querySelector('.image-history-list').scrollWidth <= document.querySelector('.image-history-list').clientWidth"));
+  await t.test('image history collapses horizontal whitespace, preserves line breaks, and wraps long commands', async () => {
+    assert.equal(await window.evaluate<string>("document.querySelector('.image-history-list pre').textContent"), historyCommand);
+    const rendered = await window.evaluate<string>("document.querySelector('.image-history-list pre').innerText");
+    assert.ok(rendered.startsWith('RUN echo '));
+    assert.ok(rendered.endsWith('\nsecond line'));
+    assert.ok(await window.evaluate<boolean>("document.querySelector('.image-history-list').scrollWidth <= document.querySelector('.image-history-list').clientWidth"));
+  });
   await closeImage();
   await waitFor(() => window.evaluate<boolean>('document.activeElement?.getAttribute("aria-label") === "Image details app:latest"'), 'image dialog focus restoration');
   historyMode = 'empty';
@@ -3050,7 +3062,7 @@ test('Electron displays containers and reports Docker errors', {
   })()`);
   await switchCreateTab('preview');
   const commandPreview = await window.evaluate<string>("document.querySelector('#create-command-preview').textContent");
-  assert.match(commandPreview, /^docker --host "unix:\/\/\$HOME\/\.colima\/default\/docker\.sock" create --pull=never/);
+  assert.ok(commandPreview.startsWith(`docker --host unix://${path.join(socketDirectory, 'docker.sock')} create --pull=never`));
   assert.match(commandPreview, /--name demo-local/);
   assert.match(commandPreview, /--publish 127\.0\.0\.1:8081:80\/tcp/);
   assert.match(commandPreview, /--mount type=bind,source=\/Users\/example\/Downloads,target=\/downloads,readonly/);
@@ -3271,29 +3283,89 @@ test('Electron displays containers and reports Docker errors', {
   await waitFor(async () => !(await window.evaluate<string>("document.querySelector('#image-rows').textContent")).includes('<none>'), 'image search');
   failImageStart = true;
   await window.evaluate('document.querySelector(\'[aria-label="Run localhost:5000/app:latest"]\').click()');
+  assert.equal(await window.evaluate<string>("document.querySelector('#create-local-image').value"), 'localhost:5000/app:latest');
+  assert.equal(await window.evaluate<boolean>("document.querySelector('#create-local-image').readOnly"), true);
+  assert.equal(await window.evaluate<number>("document.querySelectorAll('[name=image-source]').length"), 0);
   await window.evaluate(`(() => {
-    const input = document.querySelector('.image-form-label input');
+    const input = document.querySelector('#create-container-name');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'new-container');
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    document.querySelector('.confirm-dialog button[type=submit]').click();
+    document.querySelector('#create-container-submit').click();
   })()`);
-  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-dialog')?.textContent || ''")).includes('Creating and starting a container'), 'local image operation progress');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-dialog')?.textContent || ''")).includes('Starting the container'), 'local image operation progress');
   assert.equal(await window.evaluate<boolean>("document.querySelector('.app-content').inert"), true);
-  await waitFor(async () => (await window.evaluate<string>("document.querySelector('#images [role=alert]')?.textContent || ''")).includes('fixture image start failure'), 'image start error');
+  await waitFor(async () => (await window.evaluate<string>("document.querySelector('.create-container-dialog [role=alert]')?.textContent || ''")).includes('fixture image start failure'), 'image start error');
   assert.equal(await window.evaluate<boolean>("!document.querySelector('.operation-dialog') && !document.querySelector('.app-content').inert"), true);
-  assert.match(await window.evaluate<string>("document.querySelector('#images [role=alert]').textContent"), new RegExp(createdId));
+  assert.match(await window.evaluate<string>("document.querySelector('.create-container-dialog [role=alert]').textContent"), new RegExp(createdId));
+  assert.equal(await window.evaluate<string>("document.querySelector('#create-container-name').value"), 'new-container');
+  await window.evaluate("document.querySelector('.create-container-dialog .dialog-actions .button').click()");
+  await waitFor(() => window.evaluate<boolean>('document.activeElement?.getAttribute("aria-label") === "Run localhost:5000/app:latest"'), 'run dialog focus restoration');
   await waitFor(async () => !(await window.evaluate<boolean>("document.querySelector('#refresh-images').disabled")), 'failed image run refresh');
   failImageStart = false;
   await window.evaluate('document.querySelector(\'[aria-label="Run localhost:5000/app:latest"]\').click()');
-  await window.evaluate(`(() => {
-    const input = document.querySelector('.image-form-label input');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'new-container');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    document.querySelector('.confirm-dialog button[type=submit]').click();
-  })()`);
-  await waitFor(() => operations.includes(`start:${createdId}`), 'image run');
+  await setCreateInput('#create-container-name', 'new-container');
+  await switchCreateTab('network');
+  await openEntry('#add-container-port');
+  await setCreateInput('#entry-port-host', '8090');
+  await setCreateInput('#entry-port-container', '80');
+  await saveEntry();
+  await switchCreateTab('environment');
+  await openEntry('#add-container-environment');
+  await setCreateInput('#entry-env-name', 'GREETING');
+  await setCreateInput('#entry-env-value', 'hello=from=image');
+  await saveEntry();
+  await switchCreateTab('mounts');
+  await window.evaluate("document.querySelector('#add-container-mount').click()");
+  await setCreateInput('.create-mount-row .mount-source-field input', '/Users/example/image-data');
+  await setCreateInput('.create-mount-row > label input:not([type=checkbox])', '/data');
+  await window.evaluate("document.querySelector('.create-mount-row input[type=checkbox]').click()");
+  await switchCreateTab('advanced');
+  await setCreateInput('#create-command', 'echo\nhello from image');
+  await switchCreateTab('preview');
+  const runPreview = await window.evaluate<string>("document.querySelector('#create-command-preview').textContent");
+  assert.match(runPreview, /run --detach --pull=never/);
+  assert.match(runPreview, /--publish 127\.0\.0\.1:8090:80\/tcp/);
+  assert.match(runPreview, /--env GREETING=hello=from=image/);
+  assert.match(runPreview, /type=bind,source=\/Users\/example\/image-data,target=\/data,readonly/);
+  assert.ok(runPreview.includes(imageId));
+  const runsBeforeConfiguredRun = operations.filter((operation) => operation === `start:${createdId}`).length;
+  await window.evaluate("document.querySelector('#create-container-submit').click()");
+  await waitFor(() => operations.filter((operation) => operation === `start:${createdId}`).length > runsBeforeConfiguredRun, 'configured image run');
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('#create-container-title')"), 'configured run closes the shared dialog');
+  assert.deepEqual(createdBodies.at(-1), {
+    name: 'new-container',
+    body: {
+      Image: imageId, name: 'new-container', Env: ['GREETING=hello=from=image'], Cmd: ['echo', 'hello from image'],
+      ExposedPorts: { '80/tcp': {} },
+      HostConfig: {
+        PortBindings: { '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '8090' }] },
+        Mounts: [{ Type: 'bind', Source: '/Users/example/image-data', Target: '/data', ReadOnly: true }]
+      }
+    }
+  });
   assert.ok(operations.includes('create:new-container'));
   await waitFor(async () => !(await window.evaluate<boolean>("document.querySelector('#refresh-images').disabled")), 'image run refresh');
+  await window.evaluate('document.querySelector(\'[aria-label="Run localhost:5000/app:latest"]\').click()');
+  await setCreateInput('#create-container-name', 'image-create-only');
+  await window.evaluate("document.querySelector('#create-start').click()");
+  assert.equal(await window.evaluate<string>("document.querySelector('#create-container-submit').textContent.trim()"), 'Create container');
+  const startsBeforeCreateOnly = operations.filter((operation) => operation === `start:${createdId}`).length;
+  await window.evaluate("document.querySelector('#create-container-submit').click()");
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('#create-container-title')"), 'image create-only closes the dialog');
+  assert.equal(operations.filter((operation) => operation === `start:${createdId}`).length, startsBeforeCreateOnly);
+  assert.equal(createdBodies.at(-1)?.name, 'image-create-only');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#images .notice')?.textContent.includes('was created')"), 'create-only notice does not claim the container was started');
+  await window.evaluate(`(() => {
+    const input = document.querySelector('#image-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await window.evaluate(`document.querySelector(${JSON.stringify(`[aria-label="Run ${otherImageId.slice(7, 19)}"]`)}).click()`);
+  assert.equal(await window.evaluate<string>("document.querySelector('#create-local-image').value"), otherImageId);
+  await window.evaluate("document.querySelector('#create-container-submit').click()");
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('#create-container-title')"), 'untagged image can run without a container name');
+  assert.equal(createdBodies.at(-1)?.body.Image, otherImageId);
+  assert.equal(createdBodies.at(-1)?.name, null);
   await window.evaluate('document.querySelector(\'[aria-label="Delete localhost:5000/app:v1"]\').click()');
   assert.match(await window.evaluate<string>("document.querySelector('[role=alertdialog]').textContent"), /app:v1/);
   await window.evaluate("document.querySelector('[role=alertdialog] .button').click()");
@@ -3573,6 +3645,7 @@ test('Electron builds from a Dockerfile, streams output, and shows image names a
   const profiles = path.join(directory, 'profiles.jsonl');
   const brokenHistory = path.join(directory, 'broken-history');
   const builderReady = path.join(directory, 'builder-ready');
+  let hideBuiltImage = false;
   let engineReachable = false;
   let child: ChildProcess | undefined;
   const daemon = http.createServer((request, response) => {
@@ -3582,9 +3655,10 @@ test('Electron builds from a Dockerfile, streams output, and shows image names a
       response.end(engineReachable ? 'OK' : '{"message":"fixture engine offline"}');
       return;
     }
-    const images = fs.existsSync(built) ? [{
-      Id: `sha256:${'a'.repeat(64)}`, RepoTags: ['demo/web:v1'], Created: 1700000000, Size: 100
-    }] : [];
+    const images = fs.existsSync(built) ? [
+      ...hideBuiltImage ? [] : [{ Id: `sha256:${'a'.repeat(64)}`, RepoTags: ['demo/web:v1'], Created: 1700000000, Size: 100 }],
+      { Id: `sha256:${'b'.repeat(64)}`, RepoTags: ['demo/web:v10'], Created: 1700000000, Size: 100 }
+    ] : [];
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify(pathname.endsWith('/images/json') ? images :
       pathname.endsWith('/info') ? { NCPU: 2, MemTotal: 1048576 } : []));
@@ -3859,8 +3933,40 @@ if (args[0] === 'context') {
       row.cells[columns.indexOf('Tag')]?.textContent === 'v1' &&
       !row.textContent.includes('source directory');
   })()`), 'build history refresh with image name and tag in separate columns');
-  await window.evaluate("document.querySelector('#nav-images').click()");
-  await waitFor(() => window.evaluate<boolean>("document.querySelector('#image-rows')?.textContent.includes('demo/web')"), 'loaded local image');
+  assert.equal(await window.evaluate<boolean>("document.querySelector('.build-table thead')?.textContent.includes('Author')"), false);
+  assert.equal(await window.evaluate<boolean>("document.querySelector('.build-column-picker')?.textContent.includes('Author')"), false);
+  assert.equal(await window.evaluate<boolean>("document.querySelector('.build-tools')?.textContent.includes('Show only my builds')"), false);
+  assert.equal(await window.evaluate<string>("document.querySelector('#builds .notice a').textContent"), 'demo/web:v1');
+  await window.evaluate("document.querySelector('#builds .notice a').click()");
+  async function assertImageTarget() {
+    await waitFor(() => window.evaluate<boolean>(`(() => {
+      const row = document.querySelector('#image-rows .image-target-row');
+      return document.querySelector('#nav-images').getAttribute('aria-current') === 'page' &&
+        document.querySelector('#image-search')?.value === 'demo/web:v1' &&
+        row?.textContent.includes('demo/web') && row.cells[1].textContent === 'v1' &&
+        document.querySelectorAll('#image-rows tr').length === 1 && document.activeElement === row &&
+        !row.querySelector('button[title="Push image"]').disabled;
+    })()`), 'exact image and tag focused on the local Images page');
+  }
+  await assertImageTarget();
+  await window.evaluate("document.querySelector('#image-rows button[title=\"Push image\"]').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#image-push-submit') && document.querySelector('.confirm-dialog .font-mono')?.textContent.includes('demo/web:v1')"), 'push dialog for the linked tag');
+  await window.evaluate(`([...document.querySelectorAll('.confirm-dialog button')].find(button => button.textContent === 'Cancel')).click()`);
+  await window.evaluate(`(() => {
+    const input = document.querySelector('#image-search');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitFor(() => window.evaluate<boolean>("document.querySelectorAll('#image-rows tr').length === 2"), 'clearing the linked search restores other tags');
+  await window.evaluate("document.querySelector('#nav-builds').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('.build-table .build-image-link')"), 'build history image link');
+  await window.evaluate("document.querySelector('.build-table .build-image-link').click()");
+  await assertImageTarget();
+  await window.evaluate("document.querySelector('#nav-builds').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('.build-table .build-image-link')"), 'history before image removal');
+  hideBuiltImage = true;
+  await window.evaluate("document.querySelector('.build-table .build-image-link').click()");
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#image-rows')?.textContent.includes('No images match')"), 'removed image does not select a different tag');
 });
 
 test('Electron isolates local instance data and safely creates and deletes profiles', {

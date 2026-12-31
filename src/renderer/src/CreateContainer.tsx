@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useEffect, useRef, useState } from 'react';
 import { containerCreateCommand, ContainerCreationError, validateContainerCreate, validateContainerEnvironment } from '../../containerCreation';
+import { validateContainerConfiguration } from '../../containerConfiguration';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
-import type { ColimaResult, ContainerCreateRequest, ContainerCreateResult, ContainerCreateStage, DesktopBridge, ImageSummary, LocalizedMessage } from '../../types';
+import type { ColimaResult, ContainerConfiguration, ContainerCreateRequest, ContainerCreateResult, ContainerCreateStage, DesktopBridge, ImageSummary, LocalizedMessage } from '../../types';
 import { BridgeError, dialogKeys, localizedError, tabListKeys, unwrap } from './uiUtils';
 import { ContainerEntryEditor } from './ContainerEntryEditor';
 import type { ContainerEntry, EnvironmentRow, PortRow } from './ContainerEntryEditor';
@@ -22,16 +23,29 @@ const createTabs: { id: CreateTab; label: TranslationKey }[] = [
   { id: 'preview', label: 'createCommandTab' }
 ];
 
-interface Props {
+interface CommonProps {
   t: Translate;
   bridge: DesktopBridge | undefined;
   busy: boolean;
   socketPath: string | null;
   containerdProfile?: string;
-  create(options: ContainerCreateRequest, progress: (stage: ContainerCreateStage) => void): Promise<ColimaResult<ContainerCreateResult>>;
+  selectedImage?: ImageSummary;
   onClose(): void;
-  onCreated(result: ContainerCreateResult): void;
 }
+
+type Props = CommonProps & ({
+  editing: {
+    initial: ContainerConfiguration;
+    apply(configuration: ContainerConfiguration): Promise<ColimaResult<void>>;
+    onApplied(): void;
+  };
+  create?: never;
+  onCreated?: never;
+} | {
+  editing?: undefined;
+  create(options: ContainerCreateRequest, progress: (stage: ContainerCreateStage) => void): Promise<ColimaResult<ContainerCreateResult>>;
+  onCreated(result: ContainerCreateResult): void;
+});
 
 function messageFromError(error: unknown): LocalizedMessage {
   return error instanceof ContainerCreationError ? { key: error.key, parameters: {} } : localizedError(error);
@@ -46,7 +60,8 @@ function portBinding(port: PortRow): ContainerCreateRequest['ports'][number] {
   };
 }
 
-export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile, create, onClose, onCreated }: Props) {
+export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile, selectedImage, editing, create, onClose, onCreated }: Props) {
+  const initial = editing?.initial;
   const [activeTab, setActiveTab] = useState<CreateTab>('image');
   const [source, setSource] = useState<'local' | 'hub'>('local');
   const hub = useHubImageSelection(bridge);
@@ -54,31 +69,40 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
   const [imageIndex, setImageIndex] = useState('');
   const [imageError, setImageError] = useState<LocalizedMessage | null>(null);
   const [loadingImages, setLoadingImages] = useState(false);
-  const [name, setName] = useState('');
-  const [start, setStart] = useState(true);
-  const [ports, setPorts] = useState<PortRow[]>([]);
-  const [mounts, setMounts] = useState<Mount[]>([]);
-  const [environment, setEnvironment] = useState<EnvironmentRow[]>([]);
+  const [name, setName] = useState(initial?.name ?? '');
+  const [start, setStart] = useState(initial?.start ?? true);
+  const [ports, setPorts] = useState<PortRow[]>(() => initial?.ports.map((port, key) => ({
+    ...port, key, hostPort: port.hostPort === null ? '' : String(port.hostPort), containerPort: String(port.containerPort)
+  })) ?? []);
+  const [mounts, setMounts] = useState<Mount[]>(() => initial?.mounts.map((mount, key) => ({ ...mount, key })) ?? []);
+  const [environment, setEnvironment] = useState<EnvironmentRow[]>(() => initial?.environment.map((value, key) => {
+    const separator = value.indexOf('=');
+    return { key, name: value.slice(0, separator), value: value.slice(separator + 1) };
+  }) ?? []);
   const [entry, setEntry] = useState<ContainerEntry | null>(null);
   const [entryError, setEntryError] = useState<LocalizedMessage | null>(null);
   const [entrySaving, setEntrySaving] = useState(false);
-  const [command, setCommand] = useState('');
+  const [command, setCommand] = useState(initial ? JSON.stringify(initial.command, null, 2) : '');
+  const [entrypoint, setEntrypoint] = useState(JSON.stringify(initial?.entrypoint ?? [], null, 2));
+  const [networkMode, setNetworkMode] = useState(initial?.networkMode ?? 'bridge');
+  const [publishAllPorts, setPublishAllPorts] = useState(initial?.publishAllPorts ?? false);
+  const [workingDirectory, setWorkingDirectory] = useState(initial?.workingDirectory ?? '');
   const [working, setWorking] = useState(false);
   const [stage, setStage] = useState<ContainerCreateStage | null>(null);
   const [error, setError] = useState<LocalizedMessage | null>(null);
   const [copyError, setCopyError] = useState<LocalizedMessage | null>(null);
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const alive = useRef(true);
-  const nextKey = useRef(0);
+  const nextKey = useRef(Math.max(ports.length, mounts.length, environment.length));
   const workingRef = useRef(false);
   const entrySavingRef = useRef(false);
   const entryTrigger = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     alive.current = true;
-    void loadImages();
+    if (!selectedImage && !initial) void loadImages();
     return () => { alive.current = false; };
-  }, [bridge]);
+  }, [bridge, selectedImage, initial]);
 
   async function loadImages() {
     setLoadingImages(true);
@@ -145,8 +169,8 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
 
   function createRequest(): ContainerCreateRequest {
     if (source === 'hub' && !hub.image) throw new ContainerCreationError('invalidCreateImage');
-    const selectedLocal = imageIndex === '' ? undefined : images?.[Number(imageIndex)];
-    const image = source === 'local' && selectedLocal
+    const selectedLocal = selectedImage ?? (imageIndex === '' ? undefined : images?.[Number(imageIndex)]);
+    const image = initial ? { source: 'local' as const, id: initial.imageId } : source === 'local' && selectedLocal
       ? { source: 'local' as const, id: selectedLocal.id }
       : source === 'hub' && hub.image
         ? { source: 'hub' as const, ...hub.image }
@@ -158,7 +182,21 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
       mounts: mounts.map(({ type, source: mountSource, target, readOnly }) => ({
         type, source: mountSource.trim(), target: target.trim(), readOnly
       })),
-      command: command.split(/\r?\n/).filter((line) => line.length > 0)
+      command: initial ? jsonArguments(command) : command.split(/\r?\n/).filter((line) => line.length > 0)
+    });
+  }
+
+  function jsonArguments(text: string): string[] {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { throw new ContainerCreationError('invalidContainerCommand'); }
+    if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === 'string')) throw new ContainerCreationError('invalidContainerCommand');
+    return parsed;
+  }
+
+  function configurationRequest(): ContainerConfiguration {
+    const entrypointArgs = jsonArguments(entrypoint);
+    return validateContainerConfiguration({
+      ...initial, ...createRequest(), image: initial?.image, entrypoint: entrypointArgs, networkMode, publishAllPorts, workingDirectory
     });
   }
 
@@ -197,12 +235,18 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
     if (workingRef.current || busy) return;
     setError(null);
     try {
-      const request = createRequest();
       workingRef.current = true;
       setWorking(true);
       setStage(source === 'hub' ? 'pulling' : 'creating');
-      const result = unwrap(await create(request, (next) => { if (alive.current) setStage(next); }));
-      if (alive.current) onCreated(result);
+      if (editing) {
+        unwrap(await editing.apply(configurationRequest()));
+        if (alive.current) editing.onApplied();
+      } else if (create && onCreated) {
+        const result = unwrap(await create(createRequest(), (next) => { if (alive.current) setStage(next); }));
+        if (alive.current) onCreated(result);
+      } else {
+        throw new BridgeError({ key: 'errorBridge', parameters: {} });
+      }
     } catch (reason) {
       if (alive.current) {
         setError(messageFromError(reason));
@@ -231,15 +275,17 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
     setError(null);
     setCopyError(null);
   };
+  const visibleTabs = createTabs.filter((tab) => !editing || tab.id !== 'preview');
 
   return <>
   <div className="dialog-backdrop" inert={entry !== null} onKeyDown={(event) => dialogKeys(event, close)}>
     <div className="confirm-dialog create-container-dialog" role="dialog" aria-modal="true" aria-labelledby="create-container-title">
       <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        <h2 id="create-container-title">{t('createContainer')}</h2>
-        <p>{t('createContainerDescription')}</p>
+        <h2 id="create-container-title">{editing ? t('editContainerConfiguration') : selectedImage
+          ? `${t('runImageTitle')}: ${selectedImage.reference ?? selectedImage.id.slice(0, 19)}` : t('createContainer')}</h2>
+        <p>{t(editing ? 'containerConfigurationDescription' : selectedImage ? 'runImageDescription' : 'createContainerDescription')}</p>
         <div className="image-tabs create-tabs" role="tablist" aria-label={t('createContainer')} onKeyDown={tabListKeys}>
-          {createTabs.map((tab) => <button key={tab.id} id={`create-tab-${tab.id}`} type="button" role="tab"
+          {visibleTabs.map((tab) => <button key={tab.id} id={`create-tab-${tab.id}`} type="button" role="tab"
             className={`image-tab${activeTab === tab.id ? ' active' : ''}`} aria-selected={activeTab === tab.id}
             aria-controls={`create-panel-${tab.id}`} tabIndex={activeTab === tab.id ? 0 : -1} disabled={disabled}
             autoFocus={tab.id === 'image'} onClick={() => selectTab(tab.id)}>{t(tab.label)}</button>)}
@@ -248,11 +294,13 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
         {activeTab === 'image' && <>
         <fieldset className="create-section" disabled={disabled}>
           <legend>{t('chooseImage')}</legend>
-          <div className="create-source">
+          {!selectedImage && !editing && <div className="create-source">
             <label><input type="radio" name="image-source" checked={source === 'local'} onChange={() => setSource('local')} />{t('sourceLocal')}</label>
             <label><input type="radio" name="image-source" checked={source === 'hub'} onChange={() => setSource('hub')} />{t('sourceHub')}</label>
-          </div>
-          {source === 'local' ? <>
+          </div>}
+          {initial || selectedImage ? <label className="create-label">{t('containerImage')}
+            <input id="create-local-image" readOnly value={initial?.image || initial?.imageId || selectedImage?.reference || selectedImage?.id} />
+          </label> : source === 'local' ? <>
             <label className="create-label">{t('chooseImage')}
               <select id="create-local-image" value={imageIndex} disabled={loadingImages || !images?.length} onChange={(event) => setImageIndex(event.currentTarget.value)}>
                 <option value="">{t(loadingImages ? 'loadingImages' : images?.length ? 'chooseImage' : 'noImages')}</option>
@@ -266,10 +314,16 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
             pattern={'[a-zA-Z0-9][a-zA-Z0-9_.\\-]*'} onChange={(event) => setName(event.currentTarget.value)} /></label>
           <label className="create-checkbox"><input id="create-start" type="checkbox" checked={start} onChange={(event) => setStart(event.currentTarget.checked)} />{t('startAfterCreate')}</label>
         </fieldset>
-        <p className="create-warning">{t('hubWarning')}</p>
+        {!editing && <p className="create-warning">{t('hubWarning')}</p>}
         </>}
         {activeTab === 'network' && <fieldset className="create-section" disabled={disabled}>
           <legend>{t('createNetworkTab')}</legend>
+          {editing && <>
+            <label className="create-label">{t('containerPropertiesNetworkMode')}<input id="create-network-mode" required
+              value={networkMode} onChange={(event) => setNetworkMode(event.currentTarget.value)} /></label>
+            <label className="create-checkbox"><input id="create-publish-all" type="checkbox" checked={publishAllPorts}
+              onChange={(event) => setPublishAllPorts(event.currentTarget.checked)} />{t('containerPropertiesPublishAll')}</label>
+          </>}
           <div className="create-subheading"><strong>{t('portMappings')}</strong><button id="add-container-port" type="button" className="text-button"
             onClick={(event) => openEntry({ kind: 'port', editing: false, row: { key: nextKey.current++, hostIp: '127.0.0.1', hostPort: '', containerPort: '', protocol: 'tcp' } }, event.currentTarget)}>{t('addPort')}</button></div>
           <small>{t('hostPortHint')}</small>
@@ -333,7 +387,13 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
         {activeTab === 'advanced' && <fieldset className="create-section" disabled={disabled}>
           <legend>{t('createAdvancedTab')}</legend>
           <label className="create-label">{t('commandOverride')}<textarea id="create-command" rows={2} value={command} onChange={(event) => setCommand(event.currentTarget.value)} /></label>
-          <small>{t('commandHint')}</small>
+          <small>{t(editing ? 'containerArgumentsJsonHint' : 'commandHint')}</small>
+          {editing && <>
+            <label className="create-label">{t('containerPropertiesEntrypoint')}<textarea id="create-entrypoint" rows={3}
+              value={entrypoint} onChange={(event) => setEntrypoint(event.currentTarget.value)} /></label>
+            <label className="create-label">{t('containerPropertiesWorkingDirectory')}<input id="create-working-directory"
+              value={workingDirectory} onChange={(event) => setWorkingDirectory(event.currentTarget.value)} /></label>
+          </>}
         </fieldset>}
         {activeTab === 'preview' && <div className="create-command-preview">
           <p>{t('createCommandDescription')}</p>
@@ -349,13 +409,16 @@ export function CreateContainer({ t, bridge, busy, socketPath, containerdProfile
           {copyError && <div className="create-error" role="alert">{t(copyError.key, copyError.parameters)}</div>}
         </div>}
         </div>
-        {createTabs.filter((tab) => tab.id !== activeTab).map((tab) =>
+        {visibleTabs.filter((tab) => tab.id !== activeTab).map((tab) =>
           <div key={tab.id} id={`create-panel-${tab.id}`} role="tabpanel" aria-labelledby={`create-tab-${tab.id}`} hidden />)}
         {stage && <div className="create-progress" role="status">{t(stageKey)}</div>}
         {error && <div className="create-error" role="alert">{t(error.key, error.parameters)}</div>}
         <div className="dialog-actions">
           <button type="button" className="button" disabled={disabled} onClick={close}>{t('cancel')}</button>
-          <button id="create-container-submit" type="submit" className="button button-primary" disabled={disabled || (source === 'local' ? imageIndex === '' : !hub.image)}>{t('createContainer')}</button>
+          <button id="create-container-submit" type="submit" className="button button-primary"
+            disabled={disabled || (!editing && (source === 'local' ? !selectedImage && imageIndex === '' : !hub.image))}>
+            {t(editing ? 'applyContainerConfiguration' : selectedImage && start ? 'runImage' : 'createContainer')}
+          </button>
         </div>
       </form>
     </div>

@@ -36,6 +36,7 @@ interface Props {
   visible: boolean;
   runtime: CreatableColimaRuntime | null;
   available: boolean;
+  missing: boolean;
   architecture: BuildArchitecture | '';
 }
 
@@ -57,7 +58,7 @@ function imageCells(record: BuildRecord, part: 'name' | 'tag') {
   });
 }
 
-export function Builds({ t, locale, bridge, profile, visible: pageVisible, runtime, available, architecture }: Props) {
+export function Builds({ t, locale, bridge, profile, visible: pageVisible, runtime, available, missing, architecture }: Props) {
   const columnPicker = useDismissableDetails();
   const [snapshot, setSnapshot] = useState<BuildHistorySnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -223,15 +224,17 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
       </div>
     </div>
 
-    {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
-    {!available && !loading && <div className="notice" role="status">{t(runtime === 'containerd' ? 'containerdBuildUnavailable' : 'buildLocalUnavailable')}</div>}
-    {available && engineStatus?.error && <div className="notice notice-error" role="alert">{t(engineStatus.error.key, engineStatus.error.parameters)}</div>}
-    {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
-    {engineReady && !selectedBuilder && !loading && !loadError && <div className="notice" role="status">{t('settingsNoBuilders')}</div>}
-    {snapshot?.preferredBuilder && snapshot.preferredBuilder !== selectedBuilder && engineReady &&
-      <div className="notice" role="status">{t('buildBuilderPreferenceUnavailable', { name: snapshot.preferredBuilder })}</div>}
-    {snapshot?.imageDetailsError && <div className="notice notice-error" role="alert">{t('errorBuildImageDetails', { detail: snapshot.imageDetailsError })}</div>}
-    {actionError && <div className="notice notice-error" role="alert">{t(actionError.key, actionError.parameters)}</div>}
+    <div className="message-slot">
+      {available && engineStatus?.error && <div className="notice notice-error" role="alert">{t(engineStatus.error.key, engineStatus.error.parameters)}</div>}
+      {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
+      {snapshot?.imageDetailsError && <div className="notice notice-error" role="alert">{t('errorBuildImageDetails', { detail: snapshot.imageDetailsError })}</div>}
+      {actionError && <div className="notice notice-error" role="alert">{t(actionError.key, actionError.parameters)}</div>}
+      {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
+      {missing ? <div className="notice" role="status">{t('noInstances')}</div> : !available && !loading && <div className="notice" role="status">{t(runtime === 'containerd' ? 'containerdBuildUnavailable' : 'buildLocalUnavailable')}</div>}
+      {engineReady && !selectedBuilder && !loading && !loadError && <div className="notice" role="status">{t('settingsNoBuilders')}</div>}
+      {snapshot?.preferredBuilder && snapshot.preferredBuilder !== selectedBuilder && engineReady &&
+        <div className="notice" role="status">{t('buildBuilderPreferenceUnavailable', { name: snapshot.preferredBuilder })}</div>}
+    </div>
     <div className="build-history-banner">
       <div><Icon name="layers" /></div>
       <p id="build-history-title">{t('buildHistory')} · {snapshot?.selectedBuilder ?? '—'}</p>
@@ -269,12 +272,9 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
           setOnlyMine(event.currentTarget.checked);
           setPage(0);
         }} /><span>{t('showOnlyMyBuilds')}</span></label>
+        {selected.length > 0 && <span className="selection-count">{t('selectedBuilds', { count: selected.length })}</span>}
+        {selected.length > 0 && <button className="row-action danger" type="button" disabled={busy} onClick={() => setDialog('delete')}>{t('deleteBuilds')}</button>}
       </div>
-
-      {selected.length > 0 && <div className="bulk-actions">
-        <span>{t('selectedBuilds', { count: selected.length })}</span>
-        <button className="row-action danger" type="button" disabled={busy} onClick={() => setDialog('delete')}>{t('deleteBuilds')}</button>
-      </div>}
       <div className="table-container build-table">
         <table>
           <thead><tr>

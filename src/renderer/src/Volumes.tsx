@@ -33,12 +33,13 @@ interface Props {
   visible: boolean;
   loading: boolean;
   stopped: boolean;
+  missing: boolean;
   busy: boolean;
   onScopeLock(locked: boolean): void;
   onOpenContainer(id: string): void;
 }
 
-export function Volumes({ t, locale, bridge, available, containerd, visible, loading, stopped, busy, onScopeLock, onOpenContainer }: Props) {
+export function Volumes({ t, locale, bridge, available, containerd, visible, loading, stopped, missing, busy, onScopeLock, onOpenContainer }: Props) {
   const columnPicker = useDismissableDetails();
   const [snapshot, setSnapshot] = useState<VolumeSnapshot | null>(null);
   const [sizes, setSizes] = useState<VolumeSizeReport | null>(null);
@@ -251,12 +252,14 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
       </div>
     </div>
     {containerd && <p className="instance-scope-hint">{t('containerdNamespaceHint')}</p>}
-    {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
-    {working && <div className="notice" role="status">{t('operationInProgress')}</div>}
-    {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
-    {sizeError && <div className="notice notice-error" role="alert">{t(sizeError.key, sizeError.parameters)}</div>}
-    {actionError && <div className="notice notice-error" role="alert">{t(actionError.key, actionError.parameters)}</div>}
-    {!!snapshot?.warnings.length && <div className="notice notice-error" role="alert">{t('volumeWarnings', { detail: snapshot.warnings.join('; ') })}</div>}
+    <div className="message-slot">
+      {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
+      {sizeError && <div className="notice notice-error" role="alert">{t(sizeError.key, sizeError.parameters)}</div>}
+      {actionError && <div className="notice notice-error" role="alert">{t(actionError.key, actionError.parameters)}</div>}
+      {!!snapshot?.warnings.length && <div className="notice notice-error" role="alert">{t('volumeWarnings', { detail: snapshot.warnings.join('; ') })}</div>}
+      {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
+      {working && <div className="notice" role="status">{t('operationInProgress')}</div>}
+    </div>
     {snapshot && available && <div className="image-overview">
       <div>
         <span>{t('volumeStorage')}</span>
@@ -279,11 +282,11 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
       </div></details>}
       <button id="delete-unused-volumes" className="button" type="button" disabled={disabled || !unused.length}
         onClick={(event) => openDialog({ kind: 'unused', volumes: unused }, event.currentTarget)}>{t('deleteUnusedVolumes')}</button>
+      {chosen.length > 0 && <span className="selection-count">{t('selectedVolumes', { count: chosen.length })}{blockedSelection ? ` — ${t('volumeDeleteBlocked')}` : ''}</span>}
       {chosen.length > 0 && <button className="button button-danger volume-bulk-delete" type="button" disabled={disabled || blockedSelection}
         title={blockedSelection ? t('volumeDeleteBlocked') : undefined}
         onClick={(event) => openDialog({ kind: 'delete', volumes: chosen }, event.currentTarget)}>{t('deleteVolume')}</button>}
     </div>
-    {chosen.length > 0 && <div className="bulk-actions">{t('selectedVolumes', { count: chosen.length })}{blockedSelection ? ` — ${t('volumeDeleteBlocked')}` : ''}</div>}
     <div className="table-container container-table"><table>
       <thead><tr>
         <th><input type="checkbox" aria-label={t('selectAllVolumes')} checked={filtered.length > 0 && chosen.length === filtered.length}
@@ -298,7 +301,7 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
       </tr></thead>
       <tbody id="volume-rows">
         {(!available || !snapshot || !filtered.length) && <tr><td className="empty-state" colSpan={shownColumns.length + 4}>
-          {t(loading || available && !snapshot && !loadError ? 'loadingVolumes' : stopped ? 'volumesStopped' : !available || loadError ? 'volumesUnavailable' : all.length ? 'noVolumeMatches' : 'noVolumes')}
+          {t(loading || available && !snapshot && !loadError ? 'loadingVolumes' : missing ? 'noInstances' : stopped ? 'volumesStopped' : !available || loadError ? 'volumesUnavailable' : all.length ? 'noVolumeMatches' : 'noVolumes')}
         </td></tr>}
         {filtered.map((volume) => {
           const project = volume.labels[composeProjectLabel];
@@ -338,7 +341,7 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
         <thead><tr><th>{t('bindMount')}</th><th>{t('bindMountContainer')}</th><th>{t('bindMountState')}</th><th>{t('mountTarget')}</th><th>{t('bindMountAccess')}</th></tr></thead>
         <tbody id="bind-mount-rows">
           {(!available || !snapshot || !shownMounts.length) && <tr><td className="empty-state" colSpan={5}>
-            {t(loading || available && !snapshot && !loadError ? 'loadingVolumes' : stopped ? 'volumesStopped' : !available || loadError ? 'volumesUnavailable' : hostMounts.length ? 'noBindMountMatches' : 'noBindMounts')}
+            {t(loading || available && !snapshot && !loadError ? 'loadingVolumes' : missing ? 'noInstances' : stopped ? 'volumesStopped' : !available || loadError ? 'volumesUnavailable' : hostMounts.length ? 'noBindMountMatches' : 'noBindMounts')}
           </td></tr>}
           {shownMounts.map((mount) => <tr key={`${mount.containerId}\0${mount.source}\0${mount.destination}`}>
             <td title={mount.source}>{mount.source}</td>

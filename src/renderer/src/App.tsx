@@ -35,14 +35,43 @@ function bytes(value: unknown, locale: Locale): string {
   return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value / 1024 ** unit)} ${units[unit]}`;
 }
 
-function cpuTotal(instances: ColimaInstance[] | null): string {
-  if (!instances) return '—';
+function finiteResource(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function sumField(instances: ColimaInstance[], field: 'cpus' | 'memory' | 'disk'): number | null {
   let total = 0;
   for (const instance of instances) {
-    if (typeof instance.cpus !== 'number' || !Number.isFinite(instance.cpus)) return '—';
-    total += instance.cpus;
+    const value = finiteResource(instance[field]);
+    if (value === null) return null;
+    total += value;
   }
-  return String(total);
+  return total;
+}
+
+function compared(used: number | null, host: number | null, format: (value: number) => string = String): string {
+  if (used === null) return '—';
+  return `${format(used)} / ${host === null ? '—' : format(host)}`;
+}
+
+const activityStatuses = [
+  ['Stopped', 'overviewStopped'],
+  ['Broken', 'overviewBroken'],
+  ['Starting', 'overviewStarting'],
+  ['Stopping', 'overviewStopping']
+] as const satisfies ReadonlyArray<readonly [string, TranslationKey]>;
+
+function activityDetail(instances: ColimaInstance[], t: Translate, locale: Locale): string {
+  if (instances.length === 0) return t('overviewNoInstances');
+  const notes = activityStatuses.flatMap(([status, key]) => {
+    const count = instances.filter((item) => item.status === status).length;
+    return count > 0 ? [t(key, { count })] : [];
+  });
+  const known = new Set<string>(['Running', ...activityStatuses.map(([status]) => status)]);
+  const other = instances.filter((item) => typeof item.status !== 'string' || !known.has(item.status)).length;
+  if (other > 0) notes.push(t('overviewOther', { count: other }));
+  if (notes.length === 0) return t('overviewAllRunning');
+  return new Intl.ListFormat(locale, { type: 'conjunction', style: 'narrow' }).format(notes);
 }
 
 function statusText(status: unknown, t: Translate): string {
@@ -139,6 +168,7 @@ export function App() {
     hostCpus: Math.max(defaultProfileCpu, navigator.hardwareConcurrency || defaultProfileCpu),
     hostMemory: defaultProfileMemory
   });
+  const [hostCapacity, setHostCapacity] = useState<HostCapacity | null>(null);
   const resourcesEdited = useRef(false);
   const instanceTrigger = useRef<HTMLElement | null>(null);
   const [hubAccount, setHubAccount] = useState<string | null>(null);
@@ -153,7 +183,10 @@ export function App() {
     if (!window.desktop) return;
     let active = true;
     void window.desktop.createProfileDefaults().then((result) => {
-      if (active) setCreateDefaults(unwrap(result));
+      if (!active) return;
+      const defaults = unwrap(result);
+      setCreateDefaults(defaults);
+      setHostCapacity({ hostCpus: defaults.hostCpus, hostMemory: defaults.hostMemory });
     }).catch(() => {});
     return () => { active = false; };
   }, []);
@@ -185,15 +218,15 @@ export function App() {
   }, []);
   const t: Translate = (key, parameters) => translate(locale, key, parameters);
   const instances = snapshot?.instances ?? null;
-  const running = instances?.filter((item) => item.status === 'Running').length ?? null;
+  const runningInstances = instances?.filter((item) => item.status === 'Running') ?? null;
+  const running = runningInstances?.length ?? null;
   const selectedInstance = instances?.find((item) => item.name === desktop.activeProfile);
   const canStopSelected = selectedInstance?.status === 'Running';
   const reportedRuntime = selectedInstance?.runtime;
   const selectedRuntime = baseColimaRuntime(reportedRuntime) ?? (typeof reportedRuntime === 'string' ? reportedRuntime : '');
   const runtime = selectedInstance ? managementRuntime(reportedRuntime) : null;
-  const selectedIncus = isIncusRuntime(reportedRuntime);
-  const canStartSelected = instances !== null && !selectedIncus &&
-    (selectedInstance?.status === 'Stopped' || !selectedInstance && desktop.activeProfile === 'default');
+  const canStartSelected = !!selectedInstance && selectedInstance.status === 'Stopped' && !isIncusRuntime(reportedRuntime);
+  const missingInstance = !!instances && !selectedInstance;
   const resourceAvailable = !!canStopSelected && !!runtime && (runtime !== 'docker' || !!desktop.socketPath);
   const dockerAvailable = resourceAvailable && runtime === 'docker';
   const volumesAvailable = resourceAvailable && (runtime === 'docker' || runtime === 'containerd');
@@ -201,7 +234,16 @@ export function App() {
   const buildArchitecture = selectedInstance?.arch === 'aarch64' || selectedInstance?.arch === 'arm64' ? 'arm64' :
     selectedInstance?.arch === 'x86_64' || selectedInstance?.arch === 'amd64' ? 'amd64' : '';
   const selectedStatus = loadError ? t('statusUnavailable') : !instances ? t('loadingStatus') :
-    selectedInstance ? statusText(selectedInstance.status, t) : t(desktop.activeProfile === 'default' ? 'stopped' : 'statusUnavailable');
+    selectedInstance ? statusText(selectedInstance.status, t) : t('overviewNoInstances');
+  const currentInstanceName = selectedInstance?.name ?? (instances ? t('overviewNoInstances') : '—');
+  const runtimeLabel = typeof reportedRuntime === 'string' && reportedRuntime ? reportedRuntime : '';
+  const currentDetail = selectedInstance ? (runtimeLabel ? `${runtimeLabel} · ${selectedStatus}` : selectedStatus) : instances ? '—' : selectedStatus;
+  const runningCpu = runningInstances ? sumField(runningInstances, 'cpus') : null;
+  const runningMemory = runningInstances ? sumField(runningInstances, 'memory') : null;
+  const allocatedDisk = instances ? sumField(instances, 'disk') : null;
+  const hostMemoryBytes = hostCapacity ? hostCapacity.hostMemory * 1024 ** 3 : null;
+  const diskDetail = !instances ? '—' : instances.length === 0 ? t('overviewNoDisk')
+    : t('diskAllocated', { size: allocatedDisk === null ? '—' : bytes(allocatedDisk, locale) });
   const componentEntries = !components ? [] : containerd ? [['Colima', components.colima]] as const
     : [['Colima', components.colima], ['Buildx', components.buildx]] as const;
   const runtimeVersion = canStopSelected && desktop.runtimeVersion?.profile === desktop.activeProfile && desktop.runtimeVersion.runtime === runtime
@@ -247,13 +289,10 @@ export function App() {
         <div className="topbar-right">
           <div className="topbar-controls">
             <span className="topbar-status" role="status"><span className={`status-dot${canStopSelected ? ' running' : loadError ? ' error' : ''}`} />
-              {t('activeInstance')}: <span className="topbar-profile" title={`${desktop.activeProfile}${selectedRuntime ? ` (${selectedRuntime})` : ''}`}>
-                <span className="topbar-profile-name">{desktop.activeProfile}</span>
+              {t('activeInstance')}: <span className="topbar-profile" title={selectedInstance ? `${selectedInstance.name}${selectedRuntime ? ` (${selectedRuntime})` : ''}` : currentInstanceName}>
+                <span className="topbar-profile-name">{currentInstanceName}</span>
                 {selectedRuntime && <span className="topbar-profile-runtime"> ({selectedRuntime})</span>}
-              </span> · {selectedStatus}</span>
-            <button type="button" className="topbar-button" disabled={!canStartSelected || busy} title={selectedIncus ? t('errorRuntimeUnsupported') : undefined}
-              onClick={() => void desktop.perform('start', desktop.activeProfile)}><Icon name="play" />{t('start')}</button>
-            <button type="button" className="topbar-button" disabled={!canStopSelected || busy} onClick={() => void desktop.perform('stop', desktop.activeProfile)}><Icon name="stop" />{t('stop')}</button>
+              </span>{selectedInstance || !instances ? ` · ${selectedStatus}` : ''}</span>
           </div>
           <button id="open-settings" type="button" className="topbar-button topbar-settings" aria-label={t('settings')} title={t('settings')} onClick={() => setSettingsOpen(true)}><Icon name="settings" /></button>
           <button id="open-hub-account" className="avatar" type="button" aria-label={t('hubAccount')} title={hubAccount ? t('hubSignedIn', { name: hubAccount }) : t('hubSignIn')}
@@ -312,12 +351,12 @@ export function App() {
 
         <main className="main-content" ref={contentRef}>
           <div className="content-wrap">
-            <div className="main-notice-slot" role="status">
-              <div id="notice" className="notice" hidden={!notice}>{notice ? t(notice.key, notice.parameters) : ''}</div>
-            </div>
-            <div id="error" className="notice notice-error" role="alert" hidden={errors.length === 0}>
-              <span id="error-text">{errors.map((error) => t(error.key, error.parameters)).join(' ')}</span>
-              <button className="text-button guide-button" type="button" onClick={() => void desktop.openInstallGuide()}><span>{t('viewInstallGuide')}</span><Icon name="external" /></button>
+            <div className="main-notice-slot">
+              <div id="error" className="notice notice-error" role="alert" hidden={errors.length === 0}>
+                <span id="error-text">{errors.map((error) => t(error.key, error.parameters)).join(' ')}</span>
+                <button className="text-button guide-button" type="button" onClick={() => void desktop.openInstallGuide()}><span>{t('viewInstallGuide')}</span><Icon name="external" /></button>
+              </div>
+              <div id="notice" className="notice" role="status" hidden={!notice}>{notice ? t(notice.key, notice.parameters) : ''}</div>
             </div>
             <div hidden={page !== 'instances'}>
             <section className="page-heading">
@@ -342,9 +381,33 @@ export function App() {
 
             <p className="instance-scope-hint">{t('profileScopeHint')}</p>
             <section className="overview" aria-label={t('overview')}>
-              <div className="metric"><div className="metric-icon blue"><Icon name="server" /></div><div><span>{t('totalInstances')}</span><strong id="total-count">{instances?.length ?? '—'}</strong><small>{t('colimaInstances')}</small></div></div>
-              <div className="metric"><div className="metric-icon green"><Icon name="play" /></div><div><span>{t('running')}</span><strong id="running-count">{running ?? '—'}</strong><small>{t('activeEnvironments')}</small></div></div>
-              <div className="metric"><div className="metric-icon violet"><Icon name="grid" /></div><div><span>{t('cpuConfiguration')}</span><strong id="cpu-count">{cpuTotal(instances)}</strong><small>{t('allocatedCpus')}</small></div></div>
+              <div className="metric">
+                <div className="metric-icon blue"><Icon name="server" /></div>
+                <div>
+                  <span>{t('activeInstance')}</span>
+                  <strong className="metric-name" title={currentInstanceName}>{currentInstanceName}</strong>
+                  <small>{currentDetail}</small>
+                </div>
+              </div>
+              <div className="metric">
+                <div className="metric-icon green"><Icon name="play" /></div>
+                <div>
+                  <span>{t('instanceActivity')}</span>
+                  <strong><span id="running-count">{running ?? '—'}</span> / <span id="total-count">{instances?.length ?? '—'}</span></strong>
+                  <small>{instances ? activityDetail(instances, t, locale) : '—'}</small>
+                </div>
+              </div>
+              <div className="metric">
+                <div className="metric-icon violet"><Icon name="grid" /></div>
+                <div>
+                  <span>{t('instanceResources')}</span>
+                  <strong className="metric-resources">
+                    <span id="cpu-count">{t('resourceCpu', { value: compared(runningCpu, hostCapacity?.hostCpus ?? null) })}</span>
+                    <span>{t('resourceMemory', { value: compared(runningMemory, hostMemoryBytes, (value) => bytes(value, locale)) })}</span>
+                  </strong>
+                  <small>{diskDetail}</small>
+                </div>
+              </div>
             </section>
 
             <section className="instances-section">
@@ -419,21 +482,21 @@ export function App() {
               <Containers key={desktop.activeProfile} t={t} locale={locale} containers={containers} metrics={metrics} metricsFailed={!!metricsError} visible={page === 'containers' && !settingsOpen}
                 loading={!instances && !loadError || resourceAvailable && !containers && !containerError}
                 unavailable={!!loadError || !!containerError || !!instances && !resourceAvailable && !canStartSelected}
-                stopped={!!instances && !canStopSelected && canStartSelected} busy={busy} refresh={desktop.refresh}
+                stopped={!!instances && !canStopSelected && canStartSelected} missing={missingInstance} busy={busy} refresh={desktop.refresh}
                 socketPath={dockerAvailable ? desktop.socketPath : null} containerdProfile={containerd ? desktop.activeProfile : undefined}
                 requestedContainerId={requestedContainerId} onRequestedContainerHandled={() => setRequestedContainerId(null)}
                 perform={desktop.performContainers} loadImage={desktop.loadContainerImage} bridge={window.desktop} create={desktop.createContainer}
                 openShell={resourceAvailable && window.desktop && terminal.canAdd ? terminal.add : undefined} />
             </div>
             {page === 'images' && <Images key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={resourceAvailable} containerd={containerd}
-              loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected}
+              loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} missing={missingInstance}
               busy={busy} onScopeLock={setScopeLocked} runImage={desktop.runImage} pushImage={desktop.pushImage} onContainerChanged={desktop.refresh} hubAccount={hubAccount}
               onHubSignIn={() => setHubOpen(true)} pullHubImage={desktop.pullHubImage} pullPublicHubImage={desktop.pullPublicHubImage} />}
             {volumesVisited && <div hidden={page !== 'volumes'}><Volumes key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} available={volumesAvailable}
-              containerd={containerd} visible={page === 'volumes'} loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} busy={busy}
+              containerd={containerd} visible={page === 'volumes'} loading={!instances && !loadError} stopped={!!instances && !canStopSelected && canStartSelected} missing={missingInstance} busy={busy}
               onScopeLock={setScopeLocked} onOpenContainer={openContainer} /></div>}
             {page === 'builds' && <Builds key={desktop.activeProfile} t={t} locale={locale} bridge={window.desktop} profile={desktop.activeProfile} visible={!settingsOpen}
-              runtime={runtime} available={resourceAvailable} architecture={buildArchitecture} />}
+              runtime={runtime} available={resourceAvailable} missing={missingInstance} architecture={buildArchitecture} />}
           </div>
         </main>
       </div>

@@ -3324,8 +3324,9 @@ test('Electron displays containers and reports Docker errors', {
   assert.equal(await window.evaluate("document.querySelector('#images [role=alert]')"), null);
   await window.evaluate("document.querySelector('#nav-containers').click()");
 
-  assert.equal(await window.evaluate("document.querySelector('.topbar-controls button:last-child').disabled"), false);
-  await window.evaluate("document.querySelector('.topbar-controls button:last-child').click()");
+  await window.evaluate("document.querySelector('#nav-instances').click()");
+  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('[aria-label=\"Stop default\"]:not(:disabled)')"), 'default instance stop action');
+  await window.evaluate("document.querySelector('[aria-label=\"Stop default\"]').click()");
   await waitFor(() => {
     const log = environment.FAKE_COLIMA_LOG;
     if (!log || !fs.existsSync(log)) return false;
@@ -3704,7 +3705,7 @@ if (args[0] === 'context') {
   assert.equal(await window.evaluate<boolean>(`document.querySelector(${JSON.stringify(newBuild)}).disabled`), true);
   assert.equal(await window.evaluate<boolean>("!!document.querySelector('#builds > [role=tablist]')"), false);
   setProfileStatus('Running');
-  await window.evaluate("document.querySelector('.topbar-controls button').click()");
+  await window.evaluate("document.querySelector('#refresh').click()");
   await waitFor(() => window.evaluate<boolean>("document.querySelector('#builds [role=alert]')?.textContent.includes('fixture engine offline')"),
     'running instance with unreachable engine');
   assert.equal(await window.evaluate<boolean>(`document.querySelector(${JSON.stringify(newBuild)}).disabled`), true);
@@ -4176,7 +4177,7 @@ test('Electron isolates local instance data and safely creates and deletes profi
   await waitFor(() => window.evaluate<boolean>("document.querySelector('.topbar-profile-name').textContent === 'sandbox' && !document.querySelector('.operation-dialog')"), 'created instance selection');
   assert.equal(await window.evaluate<string>("document.querySelector('.topbar-profile').title"), 'sandbox (containerd)');
   await waitFor(() => sidebarHas('containerd', 'v2.4.0'), 'new instance has its own server version');
-  await window.evaluate("document.querySelector('.topbar-controls button:last-child').click()");
+  await window.evaluate("document.querySelector('[aria-label=\"Stop sandbox\"]').click()");
   await waitFor(() => fs.readFileSync(commandLog, 'utf8').includes('"stop","--profile=sandbox"'), 'stop command');
   const sandbox = profiles.find((profile) => profile.name === 'sandbox');
   assert.ok(sandbox);

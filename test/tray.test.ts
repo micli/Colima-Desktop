@@ -31,6 +31,7 @@ test('tray menu reflects the default instance and can stop it', () => {
   assert.equal(running[5]?.enabled, true);
   running[5]?.click?.({} as never, {} as never, {} as never);
   assert.deepEqual(calls, ['settings', 'stop']);
+  assert.equal(trayMenuTemplate('en-US', ready(), false, actions)[0]?.label, 'Default instance: No instances');
   assert.equal(trayMenuTemplate('en-US', ready(), false, actions)[5]?.enabled, false);
   for (const state of [ready('Starting'), { kind: 'loading' }, { kind: 'unavailable' }] satisfies TrayState[]) {
     assert.equal(trayMenuTemplate('en-US', state, false, actions)[5]?.enabled, false);

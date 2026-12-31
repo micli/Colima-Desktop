@@ -15,7 +15,8 @@ export function trayMenuTemplate(
   const instance = state.kind === 'ready' ? state.snapshot.instances.find((item) => item.name === 'default') : undefined;
   const status: TranslationKey = state.kind === 'loading' ? 'loadingStatus'
     : state.kind === 'unavailable' ? 'statusUnavailable'
-      : !instance || instance.status === 'Stopped' ? 'stopped'
+      : !instance ? 'overviewNoInstances'
+        : instance.status === 'Stopped' ? 'stopped'
         : instance.status === 'Running' ? 'running'
           : instance.status === 'Starting' ? 'statusStarting'
             : instance.status === 'Stopping' ? 'statusStopping'

@@ -41,10 +41,20 @@ export function AboutDialog({ t, onOpenRepository, onClose }: { t: Translate; on
     </div>
     <section className="about-content" id="about-panel-basic" role="tabpanel" aria-labelledby="about-tab-basic" tabIndex={0} hidden={tab !== 'basic'}>
       <p><strong>{t('aboutVersion', { version: __ABOUT_INFO__.version })}</strong></p>
-      <p>{__ABOUT_INFO__.copyright}</p>
+      <p>{t('aboutSummary')}</p>
+      <p>{t('aboutRelationship')}</p>
+      <h3>{t('aboutHighlights')}</h3>
+      <ul className="about-highlights">
+        <li>{t('aboutBuiltWith')}</li>
+        <li>{t('aboutInstall')}</li>
+        <li>{t('aboutInstances')}</li>
+        <li>{t('aboutDailyUse')}</li>
+        <li>{t('aboutLocal')}</li>
+      </ul>
       <p>{t('aboutLicense')}</p>
       <p><a className="about-repository-link" href="https://github.com/micli/Colima-Desktop"
         onClick={(event) => { event.preventDefault(); onOpenRepository(); }}>https://github.com/micli/Colima-Desktop</a></p>
+      <p>{__ABOUT_INFO__.copyright}</p>
     </section>
     <section className="about-content" id="about-panel-libraries" role="tabpanel" aria-labelledby="about-tab-libraries" tabIndex={0} hidden={tab !== 'libraries'}>
       <p>{t('aboutLibrariesDescription')}</p>

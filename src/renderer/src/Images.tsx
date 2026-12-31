@@ -32,6 +32,7 @@ interface Props {
   containerd: boolean;
   loading: boolean;
   stopped: boolean;
+  missing: boolean;
   busy: boolean;
   onScopeLock(locked: boolean): void;
   runImage(id: string, name: string): Promise<ColimaResult<void>>;
@@ -43,7 +44,7 @@ interface Props {
   pullPublicHubImage(repository: string, tag: string): Promise<ColimaResult<void>>;
 }
 
-export function Images({ t, locale, bridge, available, containerd, loading, stopped, busy, onScopeLock, runImage: runSelectedImage, pushImage, onContainerChanged, hubAccount, onHubSignIn, pullHubImage, pullPublicHubImage }: Props) {
+export function Images({ t, locale, bridge, available, containerd, loading, stopped, missing, busy, onScopeLock, runImage: runSelectedImage, pushImage, onContainerChanged, hubAccount, onHubSignIn, pullHubImage, pullPublicHubImage }: Props) {
   const columnPicker = useDismissableDetails();
   const [images, setImages] = useState<ImageSummary[] | null>(null);
   const [loadingImages, setLoadingImages] = useState(false);
@@ -263,9 +264,11 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
         className={`image-tab${tab === 'hub' ? ' active' : ''}`} type="button" onClick={() => setTab('hub')}>{t('myHub')}</button>
     </div>
     <div id="local-images-panel" role="tabpanel" aria-labelledby="local-images-tab" hidden={tab !== 'local'}>
-    {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
-    {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
-    {actionError && <div className="notice notice-error" role="alert">{t(actionError.key, actionError.parameters)}</div>}
+    <div className="message-slot">
+      {loadError && <div className="notice notice-error" role="alert">{t(loadError.key, loadError.parameters)}</div>}
+      {actionError && <div className="notice notice-error" role="alert">{t(actionError.key, actionError.parameters)}</div>}
+      {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
+    </div>
     <div className="image-overview">
       <div>
         <span>{t('imageStorage')}</span>
@@ -302,7 +305,7 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
       </tr></thead>
       <tbody id="image-rows">
         {(!available || !images || !filtered.length) && <tr><td className="empty-state" colSpan={visibleColumns.length + 2}>
-          {t(loading || available && !images && !loadError ? 'loadingImages' : stopped ? 'imagesStopped' : !available || loadError ? 'imagesUnavailable' : all.length ? 'noImageMatches' : 'noImages')}
+          {t(loading || available && !images && !loadError ? 'loadingImages' : missing ? 'noInstances' : stopped ? 'imagesStopped' : !available || loadError ? 'imagesUnavailable' : all.length ? 'noImageMatches' : 'noImages')}
         </td></tr>}
         {filtered.map((image) => {
           const parts = imageName(image.reference);

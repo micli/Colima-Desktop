@@ -91,8 +91,10 @@ export function MyHub({ t, locale, bridge, account, available, busy, onSignIn, p
   const hasMore = repository ? tags?.hasMore : repositories?.hasMore;
   return <div>
     <p className="hub-description">{t('hubPersonalNamespace')}</p>
-    {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
-    {error && <div className="notice notice-error" role="alert">{t(error.key, error.parameters)}</div>}
+    <div className="message-slot">
+      {error && <div className="notice notice-error" role="alert">{t(error.key, error.parameters)}</div>}
+      {notice && <div className="notice" role="status">{t(notice.key, notice.parameters)}</div>}
+    </div>
     {!repository ? <form className="container-tools" onSubmit={(event) => {
       event.preventDefault();
       setPage(1);

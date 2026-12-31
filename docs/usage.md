@@ -27,7 +27,7 @@ See the [Colima installation documentation](https://colima.run/docs/installation
 ## Manage instances
 
 1. On the Instances page, create and start an instance. Choose Docker (the default) or containerd, and set the CPU count, memory, and disk size. You cannot change its runtime without deleting the instance, and the disk can only be increased later. Incus is not supported. Existing Incus instances can be stopped or deleted, but the app will not start them or manage their containers.
-2. Select an instance in the list. The title bar shows its name and runtime. Management actions target the selected instance.
+2. Select an instance in the list. The title bar and overview show only the name, runtime, and status of an instance that exists in the list. When none exists, both say there is no instance instead of showing an uncreated `default` as stopped. Start, stop, and switch instances only on the Instances page. Containers, images, volumes, and builds use the selected instance.
 3. Stop an instance when you no longer need it. Stopping does not delete its data.
 4. Before deleting an instance, stop it and back up its data. Deletion permanently removes the VM, configuration, containers, images, and volumes, but not files in host mount directories.
 

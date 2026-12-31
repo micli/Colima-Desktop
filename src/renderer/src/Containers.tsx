@@ -81,6 +81,7 @@ interface Props {
   loading: boolean;
   unavailable: boolean;
   stopped: boolean;
+  missing: boolean;
   busy: boolean;
   visible: boolean;
   refresh(): void;
@@ -95,7 +96,7 @@ interface Props {
   openShell?: (container: ContainerSummary) => void;
 }
 
-export function Containers({ t, locale, containers, metrics, metricsFailed, loading, unavailable, stopped, busy, visible, refresh, perform, loadImage, bridge, socketPath, containerdProfile, requestedContainerId, onRequestedContainerHandled, create, openShell }: Props) {
+export function Containers({ t, locale, containers, metrics, metricsFailed, loading, unavailable, stopped, missing, busy, visible, refresh, perform, loadImage, bridge, socketPath, containerdProfile, requestedContainerId, onRequestedContainerHandled, create, openShell }: Props) {
   const [query, setQuery] = useState('');
   const [namespace, setNamespace] = useState('*');
   const [runningOnly, setRunningOnly] = useState(false);
@@ -310,7 +311,9 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
       </div>
     </div>
     {containerdProfile && <p className="instance-scope-hint">{t('containerdNamespaceHint')}</p>}
-    {created && <div className="notice" role="status">{t(created.started ? 'createdStartedContainer' : 'createdContainer', { id: created.id.slice(0, 12) })}</div>}
+    <div className="message-slot">
+      {created && <div className="notice" role="status">{t(created.started ? 'createdStartedContainer' : 'createdContainer', { id: created.id.slice(0, 12) })}</div>}
+    </div>
     <div className="container-overview">
       <div><span>{t('containerCpu')}</span><strong>{cpu === null ? '—' : `${cpu.toFixed(2)}%`} / {metrics ? `${metrics.cpus * 100}%` : '—'}</strong>
         <small>{metrics ? t('cpuAvailable', { count: metrics.cpus }) : metricsFailed ? t('containersUnavailable') : ''}</small></div>
@@ -346,7 +349,7 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
         {header('actions', t('actions'))}
       </tr></thead>
       <tbody id="container-rows">
-        {(loading || unavailable || stopped || (containers && !filtered.length)) && <tr><td className="empty-state" colSpan={columns.length + 2}>{t(loading ? 'loadingContainers' : stopped ? 'containersStopped' : unavailable ? 'containersUnavailable' : all.length ? 'noContainerMatches' : 'noContainers')}</td></tr>}
+        {(loading || unavailable || stopped || missing || (containers && !filtered.length)) && <tr><td className="empty-state" colSpan={columns.length + 2}>{t(loading ? 'loadingContainers' : missing ? 'noInstances' : stopped ? 'containersStopped' : unavailable ? 'containersUnavailable' : all.length ? 'noContainerMatches' : 'noContainers')}</td></tr>}
         {groups.map((group) => <Fragment key={group.key}>
           {group.project && <tr className="project-row"><td><div className="project-content">
             <button className="project-toggle" type="button" aria-label={t('expandProject', { name: group.project })} aria-expanded={!collapsed.includes(group.key)} onClick={() => setCollapsed(collapsed.includes(group.key) ? collapsed.filter((key) => key !== group.key) : [...collapsed, group.key])}>{collapsed.includes(group.key) ? '▸' : '▾'}</button>

@@ -7,6 +7,7 @@ import { formatBytes, relativeTime } from './format';
 import { filterImages, imageKey, imageName, imageTotals } from './imageUtils';
 import type { ImageFilter } from './imageUtils';
 import { Icon } from './icons';
+import { applyRefreshResult, showLoadingPlaceholder } from './quietRefresh';
 import { BridgeError, dialogKeys, localizedError, tabListKeys, unwrap, useDismissableDetails } from './uiUtils';
 import { MyHub } from './MyHub';
 import { PullImage } from './PullImage';
@@ -67,6 +68,7 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
   const [newTag, setNewTag] = useState('');
   const mounted = useRef(false);
   const active = useRef(false);
+  const imagesRef = useRef<ImageSummary[] | null>(null);
   const request = useRef(0);
   const detailsRequest = useRef(0);
   const workingRef = useRef(false);
@@ -83,17 +85,20 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
   const refresh = useCallback(async () => {
     const current = ++request.current;
     refreshing.current = true;
-    setLoadingImages(true);
+    if (showLoadingPlaceholder(imagesRef.current !== null, true)) setLoadingImages(true);
     try {
       if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
       const result = unwrap(await bridge.listImages());
       if (!active.current || current !== request.current) return;
+      imagesRef.current = result;
       setImages(result);
       setLoadError(null);
       setLastRefresh(Date.now());
     } catch (error) {
       if (!active.current || current !== request.current) return;
-      setImages(null);
+      const retained = applyRefreshResult(imagesRef.current, null, true);
+      imagesRef.current = retained;
+      setImages(retained);
       setLoadError(localizedError(error));
     } finally {
       if (current === request.current) {
@@ -106,6 +111,7 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
   useEffect(() => {
     active.current = available;
     if (!available) {
+      imagesRef.current = null;
       setImages(null);
       setLoadError(null);
       setLastRefresh(null);
@@ -136,9 +142,9 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
   const all = available ? images ?? [] : [];
   const filtered = filterImages(all, query, filter).filter((image) => !targetReference || image.reference === targetReference);
   const totals = imageTotals(all);
-  const disabled = busy || working || loadingImages || !available;
+  const disabled = busy || working || showLoadingPlaceholder(images !== null, loadingImages) || !available;
   const tagDestination = dialog?.kind === 'tag' ? taggedImageReference(newTag.trim()) : null;
-  const pushDestination = dialog?.kind === 'push' ? taggedImageReference(dialog.image.reference) : null;
+  const pushDestination = dialog?.kind === 'push' ? taggedImageReference(newTag.trim()) : null;
 
   function closeDialog() {
     detailsRequest.current++;
@@ -156,6 +162,7 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
     setActionError(null);
     if (next.kind === 'run') setNotice(null);
     if (next.kind === 'tag') setNewTag('');
+    if (next.kind === 'push') setNewTag(next.image.reference ?? '');
     setDialog(next);
   }
 
@@ -216,19 +223,16 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
   async function changeTag(kind: 'tag' | 'push', image: ImageSummary, destination: string) {
     if (workingRef.current || busy) return;
     workingRef.current = true;
-    if (kind === 'tag') onScopeLock(true);
+    onScopeLock(true);
     request.current++;
     setWorking(true);
     setActionError(null);
     setNotice(null);
     closeDialog();
     try {
-      if (kind === 'push') {
-        unwrap(await pushImage({ id: image.id, reference: image.reference }));
-      } else {
-        if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
-        unwrap(await bridge.tagImage(image.id, destination));
-      }
+      if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
+      unwrap(await bridge.tagImage(image.id, destination));
+      if (kind === 'push') unwrap(await pushImage({ id: image.id, reference: destination }));
       if (active.current) setNotice({ key: kind === 'tag' ? 'imageTagComplete' : 'imagePushComplete', parameters: { image: destination } });
     } catch (error) {
       if (active.current) setActionError(localizedError(error));
@@ -236,7 +240,7 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
       if (active.current) await refresh();
       workingRef.current = false;
       if (mounted.current) setWorking(false);
-      if (kind === 'tag') onScopeLock(false);
+      onScopeLock(false);
     }
   }
 
@@ -304,7 +308,6 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
         {filtered.map((image) => {
           const parts = imageName(image.reference);
           const label = imageLabel(image);
-          const canPush = taggedImageReference(image.reference) !== null;
           return <tr key={imageKey(image)} ref={image.reference === targetReference ? targetRow : undefined}
             tabIndex={image.reference === targetReference ? -1 : undefined}
             className={image.reference === targetReference ? 'image-target-row' : undefined}>
@@ -320,8 +323,8 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
                 onClick={(event) => void showDetails(image, event.currentTarget)}>{t('imageDetails')}</button>
               <button className="row-action image-action" type="button" disabled={disabled} aria-label={t('actionLabel', { action: t('tagImage'), name: label })} title={t('tagImage')}
                 onClick={(event) => openDialog({ kind: 'tag', image }, event.currentTarget)}><Icon name="tag" /></button>
-              <button className="row-action image-action" type="button" disabled={disabled || !canPush} aria-label={t('actionLabel', { action: t('pushImage'), name: label })}
-                title={t(canPush ? 'pushImage' : 'imagePushNeedsTag')}
+              <button className="row-action image-action" type="button" disabled={disabled} aria-label={t('actionLabel', { action: t('pushImage'), name: label })}
+                title={t('pushImage')}
                 onClick={(event) => openDialog({ kind: 'push', image }, event.currentTarget)}><Icon name="upload" /></button>
               <button className="row-action danger image-action" type="button" disabled={disabled} aria-label={t('actionLabel', { action: t('deleteImage'), name: label })} title={t('deleteImage')}
                 onClick={(event) => openDialog({ kind: 'delete', image }, event.currentTarget)}><Icon name="trash" /></button>
@@ -360,15 +363,22 @@ export function Images({ t, locale, bridge, available, containerd, loading, stop
           <div className="dialog-actions"><button type="button" className="button" onClick={closeDialog}>{t('cancel')}</button>
             <button id="image-tag-submit" type="submit" className="button button-primary" disabled={busy || !tagDestination}>{t('tagImage')}</button></div>
         </form>}
-        {dialog.kind === 'push' && pushDestination && <>
-          <h2 id="image-dialog-title">{t('pushImage')}</h2>
+        {dialog.kind === 'push' && <form onSubmit={(event) => {
+          event.preventDefault();
+          if (pushDestination) void changeTag('push', dialog.image, pushDestination.reference);
+        }}>
+          <h2 id="image-dialog-title">{t('pushImage')}: {imageLabel(dialog.image)}</h2>
           <p>{t('imagePushDescription')}</p>
-          <p className="font-mono">{pushDestination.reference}</p>
-          <p>{t(pushDestination.dockerHub && hubAccount ? 'imagePushHubAuth' : 'imagePushCliAuth', { account: hubAccount ?? '' })}</p>
-          <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeDialog}>{t('cancel')}</button>
-            <button id="image-push-submit" type="button" className="button button-primary" disabled={busy}
-              onClick={() => void changeTag('push', dialog.image, pushDestination.reference)}>{t('pushImage')}</button></div>
-        </>}
+          <label className="image-form-label">{t('imageTagDestination')}
+            <input id="image-push-destination" autoFocus required value={newTag} maxLength={512} placeholder="team/app:latest"
+              aria-invalid={!!newTag.trim() && !pushDestination} onChange={(event) => setNewTag(event.currentTarget.value)} />
+          </label>
+          {newTag.trim() && !pushDestination && <p className="create-error" role="status">{t('invalidImageReference')}</p>}
+          {pushDestination && <p className="font-mono">{pushDestination.reference}</p>}
+          {pushDestination && <p>{t(pushDestination.dockerHub && hubAccount ? 'imagePushHubAuth' : 'imagePushCliAuth', { account: hubAccount ?? '' })}</p>}
+          <div className="dialog-actions"><button type="button" className="button" onClick={closeDialog}>{t('cancel')}</button>
+            <button id="image-push-submit" type="submit" className="button button-primary" disabled={busy || !pushDestination}>{t('pushImage')}</button></div>
+        </form>}
         {dialog.kind === 'details' && <>
           <h2 id="image-dialog-title">{t('imageDetails')}: {imageLabel(dialog.image)}</h2>
           {dialog.details ? <dl className="image-details">

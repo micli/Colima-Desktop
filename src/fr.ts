@@ -380,7 +380,7 @@ export const fr: Record<TranslationKey, string> = {
   imageTagConflict: 'L’étiquette {image} désigne déjà une autre image. Choisissez une autre étiquette.',
   imageTagComplete: 'Étiquette {image} ajoutée.',
   imagePushNeedsTag: 'Ajoutez une étiquette à l’image avant de l’envoyer.',
-  imagePushDescription: 'Seule l’étiquette ci-dessous sera envoyée. Cela peut mettre à jour une étiquette existante dans le registre de destination.',
+  imagePushDescription: 'Saisissez le nom et l’étiquette de destination, par exemple team/app:latest. Si l’image ne possède pas encore cette étiquette, elle est ajoutée puis envoyée. Les étiquettes existantes sont conservées. Cela peut mettre à jour une étiquette déjà présente dans le registre de destination.',
   imagePushHubAuth: 'Envoi avec le compte Docker Hub {account}, connecté dans cette application.',
   imagePushCliAuth: 'Utilise les paramètres de connexion Docker locaux. Pour un registre privé, vous devrez peut-être lancer docker login.',
   imagePushSourceChanged: 'L’étiquette locale a disparu ou désigne une autre image. Actualisez la liste et réessayez.',

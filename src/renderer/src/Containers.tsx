@@ -349,7 +349,7 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
         {header('actions', t('actions'))}
       </tr></thead>
       <tbody id="container-rows">
-        {(loading || unavailable || stopped || missing || (containers && !filtered.length)) && <tr><td className="empty-state" colSpan={columns.length + 2}>{t(loading ? 'loadingContainers' : missing ? 'noInstances' : stopped ? 'containersStopped' : unavailable ? 'containersUnavailable' : all.length ? 'noContainerMatches' : 'noContainers')}</td></tr>}
+        {((!containers && (loading || unavailable || stopped || missing)) || (!!containers && !filtered.length)) && <tr><td className="empty-state" colSpan={columns.length + 2}>{t(!containers && loading ? 'loadingContainers' : missing ? 'noInstances' : stopped ? 'containersStopped' : unavailable ? 'containersUnavailable' : all.length ? 'noContainerMatches' : 'noContainers')}</td></tr>}
         {groups.map((group) => <Fragment key={group.key}>
           {group.project && <tr className="project-row"><td><div className="project-content">
             <button className="project-toggle" type="button" aria-label={t('expandProject', { name: group.project })} aria-expanded={!collapsed.includes(group.key)} onClick={() => setCollapsed(collapsed.includes(group.key) ? collapsed.filter((key) => key !== group.key) : [...collapsed, group.key])}>{collapsed.includes(group.key) ? '▸' : '▾'}</button>

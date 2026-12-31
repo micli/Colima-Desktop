@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { managementRuntime } from '../../colimaProfiles';
+import { applyRefreshResult } from './quietRefresh';
 import { errorDetail } from '../../errors';
 import { resolveLocale } from '../../i18n';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
@@ -196,18 +197,17 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
         setMetricsError(null);
         return;
       }
-      setContainers(null);
-      setContainerError(null);
-      setMetrics(null);
-      setMetricsError(null);
+      // Keep the visible list until the new payload arrives. Clearing it first
+      // replaces the table with a loading row and looks like a page reload.
       try {
         const currentContainers = unwrap(await bridge.listContainers());
         if (!mountedRef.current || request !== requestRef.current) return;
         setContainers(currentContainers);
+        setContainerError(null);
       } catch (error) {
         if (!mountedRef.current || request !== requestRef.current) return;
-        setContainers(null);
-        setMetrics(null);
+        setContainers((current) => applyRefreshResult(current, null, true));
+        setMetrics((current) => applyRefreshResult(current, null, true));
         setContainerError(errorMessage(error));
         return;
       }
@@ -215,18 +215,19 @@ export function useDesktop(bridge: DesktopBridge | undefined) {
         const currentMetrics = unwrap(await bridge.containerMetrics());
         if (!mountedRef.current || request !== requestRef.current) return;
         setMetrics(currentMetrics);
+        setMetricsError(null);
       } catch (error) {
         if (!mountedRef.current || request !== requestRef.current) return;
-        setMetrics(null);
+        setMetrics((current) => applyRefreshResult(current, null, true));
         setMetricsError(errorMessage(error));
       }
     } catch (error) {
       if (!mountedRef.current || request !== requestRef.current) return;
-      setSnapshot(null);
       setLoadError(errorMessage(error));
-      setContainers(null);
+      setSnapshot((current) => applyRefreshResult(current, null, true));
+      setContainers((current) => applyRefreshResult(current, null, true));
+      setMetrics((current) => applyRefreshResult(current, null, true));
       setContainerError(null);
-      setMetrics(null);
       setMetricsError(null);
     } finally {
       if (waitForComponents) await componentRefresh;

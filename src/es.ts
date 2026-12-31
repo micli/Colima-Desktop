@@ -380,7 +380,7 @@ export const es: Record<TranslationKey, string> = {
   imageTagConflict: 'La etiqueta {image} ya apunta a otra imagen. Elige otra etiqueta.',
   imageTagComplete: 'Se añadió la etiqueta {image}.',
   imagePushNeedsTag: 'Añade una etiqueta a la imagen antes de subirla.',
-  imagePushDescription: 'Solo se subirá la etiqueta indicada. Esto puede actualizar una etiqueta existente en el registro de destino.',
+  imagePushDescription: 'Introduce el nombre y la etiqueta de destino, como team/app:latest. Si la imagen aún no tiene esa etiqueta, se añade y luego se sube. Las etiquetas existentes se conservan. Esto puede actualizar una etiqueta que ya exista en el registro de destino.',
   imagePushHubAuth: 'Se usará la cuenta de Docker Hub {account}, conectada en esta aplicación.',
   imagePushCliAuth: 'Se usará la configuración de inicio de sesión local de Docker. Para un registro privado, quizá debas ejecutar docker login primero.',
   imagePushSourceChanged: 'La etiqueta local ya no existe o apunta a otra imagen. Actualiza la lista e inténtalo de nuevo.',

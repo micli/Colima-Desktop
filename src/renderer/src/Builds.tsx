@@ -7,6 +7,7 @@ import { DockerfileBuild } from './DockerfileBuild';
 import { relativeTime } from './format';
 import { Icon } from './icons';
 import { imageName } from './imageUtils';
+import { applyRefreshResult, showLoadingPlaceholder } from './quietRefresh';
 import { BridgeError, dialogKeys, localizedError, unwrap, useDismissableDetails } from './uiUtils';
 
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
@@ -86,21 +87,25 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
   const [descending, setDescending] = useState(true);
   const active = useRef(true);
   const request = useRef(0);
+  const snapshotRef = useRef<BuildHistorySnapshot | null>(null);
   const workingRef = useRef(false);
 
   const refresh = useCallback(async () => {
     const current = ++request.current;
-    setLoading(true);
+    if (showLoadingPlaceholder(snapshotRef.current !== null, true)) setLoading(true);
     try {
       if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
       const result = unwrap(await bridge.listBuildHistory());
       if (active.current && current === request.current) {
+        snapshotRef.current = result;
         setSnapshot(result);
         setLoadError(result.historyError ?? null);
       }
     } catch (error) {
       if (active.current && current === request.current) {
-        setSnapshot(null);
+        const retained = applyRefreshResult(snapshotRef.current, null, true);
+        snapshotRef.current = retained;
+        setSnapshot(retained);
         setLoadError(localizedError(error));
       }
     } finally {
@@ -117,14 +122,24 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
   }, []);
 
   useEffect(() => {
-    if (!pageVisible || !runtime) return;
+    if (!pageVisible || !runtime || !available) return;
     void refresh();
     return () => { request.current++; };
   }, [refresh, available, runtime, pageVisible]);
 
   useEffect(() => {
-    setEngine(null);
-    if (!bridge || !available || !pageVisible) return;
+    if (available) return;
+    snapshotRef.current = null;
+    setSnapshot(null);
+    setLoadError(null);
+    setLoading(false);
+  }, [available]);
+
+  useEffect(() => {
+    if (!bridge || !available || !pageVisible) {
+      setEngine(null);
+      return;
+    }
     let current = true;
     let timer: number | undefined;
     const check = async () => {
@@ -155,7 +170,8 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
   const currentPage = Math.min(page, pageCount - 1);
   const visible = filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
   const selectedVisible = visible.filter((record) => selected.includes(record.id));
-  const busy = loading || working;
+  const showLoading = showLoadingPlaceholder(!!snapshot, loading);
+  const busy = showLoading || working;
   const engineStatus = engine?.profile === profile ? engine : null;
   const engineReady = available && !!engineStatus && !engineStatus.error;
   const selectedBuilder = snapshot?.selectedBuilder ?? null;
@@ -165,10 +181,25 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
   const imageOffset = typeof loadedImage === 'string' ? noticeText.indexOf(loadedImage) : -1;
 
   useEffect(() => {
-    if (!pageVisible || !engineReady || builderReady || busy) return;
-    const timer = window.setTimeout(() => void refresh(), startupRetryDelay);
-    return () => window.clearTimeout(timer);
-  }, [engineReady, builderReady, busy, pageVisible, refresh]);
+    if (!pageVisible || !engineReady || builderReady) return;
+    let current = true;
+    let timer = 0;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (!current) return;
+        if (workingRef.current) {
+          schedule();
+          return;
+        }
+        void refresh().finally(() => { if (current) schedule(); });
+      }, startupRetryDelay);
+    };
+    schedule();
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [engineReady, builderReady, pageVisible, refresh]);
 
   useEffect(() => {
     const visibleIds = new Set((snapshot?.builds ?? [])
@@ -239,8 +270,8 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
       {notice && <div className="notice" role="status">{typeof loadedImage === 'string' && imageOffset >= 0
         ? <>{noticeText.slice(0, imageOffset)}{imageLink(loadedImage, loadedImage, onOpenImage)}{noticeText.slice(imageOffset + loadedImage.length)}</>
         : noticeText}</div>}
-      {missing ? <div className="notice" role="status">{t('noInstances')}</div> : !available && !loading && <div className="notice" role="status">{t(runtime === 'containerd' ? 'containerdBuildUnavailable' : 'buildLocalUnavailable')}</div>}
-      {engineReady && !selectedBuilder && !loading && !loadError && <div className="notice" role="status">{t('settingsNoBuilders')}</div>}
+      {missing ? <div className="notice" role="status">{t('noInstances')}</div> : !available && !showLoading && <div className="notice" role="status">{t(runtime === 'containerd' ? 'containerdBuildUnavailable' : 'buildLocalUnavailable')}</div>}
+      {engineReady && !selectedBuilder && !showLoading && !loadError && <div className="notice" role="status">{t('settingsNoBuilders')}</div>}
       {snapshot?.preferredBuilder && snapshot.preferredBuilder !== selectedBuilder && engineReady &&
         <div className="notice" role="status">{t('buildBuilderPreferenceUnavailable', { name: snapshot.preferredBuilder })}</div>}
     </div>
@@ -291,13 +322,13 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
             <th className="actions-header">{t('actions')}</th>
           </tr></thead>
           <tbody>
-            {loading && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('buildHistoryLoading')}</td></tr>}
-            {!loading && loadError && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('buildHistoryUnavailable')}</td></tr>}
-            {!loading && !loadError && selectedBuilder && snapshot?.builds.length === 0 && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('noBuildHistory')}</td></tr>}
-            {!loading && !loadError && !!snapshot?.builds.length && filtered.length === 0 && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>
+            {showLoading && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('buildHistoryLoading')}</td></tr>}
+            {!showLoading && loadError && !snapshot?.builds.length && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('buildHistoryUnavailable')}</td></tr>}
+            {!showLoading && !loadError && selectedBuilder && snapshot?.builds.length === 0 && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>{t('noBuildHistory')}</td></tr>}
+            {!showLoading && !loadError && !!snapshot?.builds.length && filtered.length === 0 && <tr><td className="empty-state" colSpan={visibleColumns.length + 3}>
               {t('noBuildMatches')}
             </td></tr>}
-            {!loading && visible.map((record) => <tr key={record.id}>
+            {!showLoading && visible.map((record) => <tr key={record.id}>
               <td><input type="checkbox" aria-label={t('selectBuild', { name: record.name })} checked={selected.includes(record.id)} disabled={busy}
                 onChange={(event) => setChecked([record], event.currentTarget.checked)} /></td>
               <td><span className={`build-status-icon${record.status.toLocaleLowerCase() === 'completed' ? ' success' : ' failed'}`} role="img" aria-label={`${t('buildStatus')}: ${record.status}`}>
@@ -317,7 +348,7 @@ export function Builds({ t, locale, bridge, profile, visible: pageVisible, runti
         </table>
       </div>
       <div className="build-pagination">
-        <div>{snapshot && !loading && !loadError ? t('shownBuilds', { shown: filtered.length, total: snapshot.builds.length }) : ''}</div>
+        <div>{snapshot ? t('shownBuilds', { shown: filtered.length, total: snapshot.builds.length }) : ''}</div>
         <label><span>{t('buildPageSize')}</span><select value={pageSize} onChange={(event) => {
           setPageSize(Number(event.currentTarget.value));
           setPage(0);

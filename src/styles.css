@@ -47,8 +47,12 @@ body[data-platform="win32"] .topbar { padding-right: max(24px, calc(100vw - env(
 .topbar-label { font-size: 12px; color: #d7e5ff; letter-spacing: .2px; }
 .topbar-settings { padding: 7px; -webkit-app-region: no-drag; }
 .topbar-settings svg { width: 17px; height: 17px; }
-.avatar { width: 31px; height: 31px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; color: #fff; background: #164eb8; -webkit-app-region: no-drag; }
+.avatar { position: relative; width: 31px; height: 31px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; color: #fff; background: #164eb8; -webkit-app-region: no-drag; }
 .avatar:hover { background: #103f99; }
+.avatar.signed-in { color: #1552c3; background: #fff; font-size: 14px; font-weight: 720; }
+.avatar.signed-in:hover { background: #e7efff; }
+.avatar-initial { line-height: 1; }
+.avatar-presence { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border: 2px solid #fff; border-radius: 50%; background: #3ddc84; }
 
 .app-layout { display: flex; flex: 1; min-height: 0; }
 .app-layout[hidden] { display: none; }

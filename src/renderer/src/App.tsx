@@ -39,6 +39,11 @@ function finiteResource(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+function accountInitial(account: string): string {
+  const first = [...account.trim()][0];
+  return first ? first.toLocaleUpperCase() : '?';
+}
+
 function sumField(instances: ColimaInstance[], field: 'cpus' | 'memory' | 'disk'): number | null {
   let total = 0;
   for (const instance of instances) {
@@ -302,8 +307,13 @@ export function App() {
               </span>{selectedInstance || !instances ? ` · ${selectedStatus}` : ''}</span>
           </div>
           <button id="open-settings" type="button" className="topbar-button topbar-settings" aria-label={t('settings')} title={t('settings')} onClick={() => setSettingsOpen(true)}><Icon name="settings" /></button>
-          <button id="open-hub-account" className="avatar" type="button" aria-label={t('hubAccount')} title={hubAccount ? t('hubSignedIn', { name: hubAccount }) : t('hubSignIn')}
-            aria-haspopup="dialog" onClick={() => setHubOpen(true)}><Icon name="user" /></button>
+          <button id="open-hub-account" className={`avatar${hubAccount ? ' signed-in' : ''}`} type="button"
+            aria-label={hubAccount ? t('hubSignedIn', { name: hubAccount }) : t('hubSignIn')}
+            title={hubAccount ? t('hubSignedIn', { name: hubAccount }) : t('hubSignIn')}
+            aria-haspopup="dialog" onClick={() => setHubOpen(true)}>
+            {hubAccount ? <span className="avatar-initial" aria-hidden="true">{accountInitial(hubAccount)}</span> : <Icon name="user" />}
+            {hubAccount && <span className="avatar-presence" aria-hidden="true" />}
+          </button>
         </div>
       </header>
 
@@ -488,7 +498,7 @@ export function App() {
             <div hidden={page !== 'containers'}>
               <Containers key={desktop.activeProfile} t={t} locale={locale} containers={containers} metrics={metrics} metricsFailed={!!metricsError} visible={page === 'containers' && !settingsOpen}
                 loading={!instances && !loadError || resourceAvailable && !containers && !containerError}
-                unavailable={!!loadError || !!containerError || !!instances && !resourceAvailable && !canStartSelected}
+                unavailable={!containers && (!!loadError || !!containerError) || !!instances && !resourceAvailable && !canStartSelected}
                 stopped={!!instances && !canStopSelected && canStartSelected} missing={missingInstance} busy={busy} refresh={desktop.refresh}
                 socketPath={dockerAvailable ? desktop.socketPath : null} containerdProfile={containerd ? desktop.activeProfile : undefined}
                 requestedContainerId={requestedContainerId} onRequestedContainerHandled={() => setRequestedContainerId(null)}

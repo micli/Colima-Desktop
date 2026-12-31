@@ -5,6 +5,7 @@ import type { DesktopBridge, LocalizedMessage, VolumeSizeReport, VolumeSnapshot,
 import { composeProjectLabel, composeVolumeLabel } from '../../volumes';
 import { formatBytes, relativeTime } from './format';
 import { Icon } from './icons';
+import { applyRefreshResult, showLoadingPlaceholder } from './quietRefresh';
 import { BridgeError, dialogKeys, localizedError, unwrap, useDismissableDetails } from './uiUtils';
 import { filterVolumes, volumeBytes } from './volumeUtils';
 import type { VolumeFilter, VolumeSort } from './volumeUtils';
@@ -61,6 +62,8 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
   const [createdName, setCreatedName] = useState('');
   const mounted = useRef(false);
   const active = useRef(false);
+  const snapshotRef = useRef<VolumeSnapshot | null>(null);
+  const sizesRef = useRef<VolumeSizeReport | null>(null);
   const request = useRef(0);
   const refreshing = useRef(false);
   const workingRef = useRef(false);
@@ -77,11 +80,12 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
   const refresh = useCallback(async (includeSizes = true) => {
     const current = ++request.current;
     refreshing.current = true;
-    setLoadingVolumes(true);
+    if (showLoadingPlaceholder(snapshotRef.current !== null, true)) setLoadingVolumes(true);
     try {
       if (!bridge) throw new BridgeError({ key: 'errorBridge', parameters: {} });
       const result = unwrap(await bridge.listVolumes());
       if (!active.current || current !== request.current) return;
+      snapshotRef.current = result;
       setSnapshot(result);
       setLoadError(null);
       setLoadingVolumes(false);
@@ -90,21 +94,28 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
         names.some((name, index) => name !== volumeNames.current?.[index]);
       volumeNames.current = names;
       if (!includeSizes && !changed) return;
-      setSizes(null);
-      setSizeError(null);
+      if (!sizesRef.current) {
+        setSizes(null);
+        setSizeError(null);
+      }
       try {
         const usage = unwrap(await bridge.volumeSizes());
         if (!active.current || current !== request.current) return;
+        sizesRef.current = usage;
         setSizes(usage);
         setSizeError(null);
       } catch (error) {
-        if (active.current && current === request.current) setSizeError(localizedError(error));
+        if (active.current && current === request.current) {
+          if (!sizesRef.current) setSizes(null);
+          setSizeError(localizedError(error));
+        }
       }
     } catch (error) {
       if (active.current && current === request.current) {
-        setSnapshot(null);
+        const retained = applyRefreshResult(snapshotRef.current, null, true);
+        snapshotRef.current = retained;
+        setSnapshot(retained);
         setLoadError(localizedError(error));
-        setSizeError(null);
       }
     } finally {
       if (current === request.current) {
@@ -117,6 +128,8 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
   useEffect(() => {
     active.current = available;
     if (!available) {
+      snapshotRef.current = null;
+      sizesRef.current = null;
       setSnapshot(null);
       setSizes(null);
       volumeNames.current = null;
@@ -148,7 +161,7 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
   const filtered = filterVolumes(all, query, filter, sort, ascending, sizeMap);
   const chosen = filtered.filter((volume) => selected.includes(volume.name));
   const unused = all.filter((volume) => !volume.inUse);
-  const disabled = busy || working || loadingVolumes || !available;
+  const disabled = busy || working || showLoadingPlaceholder(snapshot !== null, loadingVolumes) || !available;
   const shownColumns = optionalColumns.filter((column) => visibleColumns.includes(column.id));
   const shownColumnIds = new Set(shownColumns.map((column) => column.id));
   const mountSearch = mountQuery.trim().toLocaleLowerCase();
@@ -196,11 +209,12 @@ export function Volumes({ t, locale, bridge, available, containerd, visible, loa
   }
 
   function sizeText(name: string): string {
+    const known = sizes?.available && Object.hasOwn(sizes.sizes, name) ? sizes.sizes[name] : undefined;
+    if (known != null) return formatBytes(known, locale);
     if (sizeError) return '—';
     if (!sizes) return t('volumeSizeCalculating');
     if (!sizes.available) return t('volumeSizeUnavailable');
-    const size = Object.hasOwn(sizes.sizes, name) ? sizes.sizes[name] : null;
-    return size == null ? '—' : formatBytes(size, locale);
+    return '—';
   }
 
   async function perform(action: Exclude<Dialog, { kind: 'details' }>) {

@@ -43,6 +43,7 @@ Linux desktop environments need system tray support.
 
 ## Manage containers and images
 
+Scheduled refreshes update instances, containers, images, volumes, and build history in place. The current list stays visible until new data arrives, and a failed refresh keeps the last successful list instead of reloading the page.
 On the Containers page, search and filter containers, inspect their configuration and resource usage, or start, stop, restart, pause, resume, and delete them.
 Running containers are forcibly stopped when deleted.
 CPU weight and memory limits can be updated in place; Compose or Kubernetes may override these changes.
@@ -59,10 +60,10 @@ Docker may reject deletion of images still used by containers.
 Image details show the image's build history. Long commands wrap to fit the dialog; repeated horizontal whitespace is collapsed for display while original line breaks and command text are retained.
 In a local image row, select **Tag image** to add a reference such as `my-team/app:v2` or `registry.example.com/my-team/app:v2`.
 The original tags stay in place, and the app does not overwrite a local tag that points to another image.
-Select **Push image** and confirm the destination to upload only that row's tag. Add a tag first if the image is untagged.
+Select **Push image** and enter a destination such as `micl/nginx:latest`. If that tag is not already on the selected image, the app adds it first, then uploads only that tag. Existing tags stay in place. An untagged image can be pushed once a destination is entered.
 Pushes to Docker Hub use the app's signed-in account when available; other pushes use the local Docker CLI's credentials.
 For a private registry, run `docker login registry.example.com` first if needed.
-Use the account button to sign in to Docker Hub, then browse repositories and tags and pull images from My Hub. Docker uses browser authorization through the Docker CLI. Containerd accepts a Docker ID and personal access token without the Docker CLI.
+Use the account button to sign in to Docker Hub, then browse repositories and tags and pull images from My Hub. Until you sign in, the button is a generic user icon; after signing in, it shows the account initial and a signed-in mark. Docker uses browser authorization through the Docker CLI. Containerd accepts a Docker ID and personal access token without the Docker CLI.
 Credentials stay in application memory, so you must sign in again after quitting.
 Signing out in the app does not revoke access tokens Docker may have created.
 

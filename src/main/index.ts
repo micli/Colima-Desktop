@@ -143,6 +143,7 @@ if (lockError !== null) {
   });
   app.on('before-quit', (event) => {
     if (quitHandler.handle(event)) return;
+    shell.allowWindowClose();
     shell.stopTrayTimer();
     void session.release();
   });

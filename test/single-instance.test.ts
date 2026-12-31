@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { mock } from 'node:test';
 import type { App } from 'electron';
-import { acquireSingleInstanceLock, showOrCreateWindow } from '../src/single-instance';
+import { acquireSingleInstanceLock, showOrCreateWindow, windowCloseAction } from '../src/single-instance';
 
 test('all profiles use the same lock directory and restore their user data path', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-desktop-lock-'));
@@ -53,6 +53,13 @@ test('a repeated launch restores, shows, and focuses the existing window', () =>
   };
   showOrCreateWindow({ getAllWindows: () => [window] }, () => calls.push('create'));
   assert.deepEqual(calls, ['restore', 'show', 'focus']);
+});
+
+test('the title-bar close hides the window so the tray can show it again', () => {
+  assert.equal(windowCloseAction(false, false, true), 'hide');
+  assert.equal(windowCloseAction(true, false, true), 'close');
+  assert.equal(windowCloseAction(false, true, true), 'block');
+  assert.equal(windowCloseAction(false, false, false), 'close');
 });
 
 test('a repeated launch recreates a window only when none exists', () => {

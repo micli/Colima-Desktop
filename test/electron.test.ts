@@ -1075,8 +1075,8 @@ exit 1
     await first.send('Page.close');
     await waitFor(async () => {
       const current = await getTargets(first.address);
-      return current.every((item) => item.type !== 'page');
-    }, 'window to close');
+      return current.some((item) => item.type === 'page' && item.url.startsWith('file:'));
+    }, 'window to stay available after close');
     const reopen = launch({ profile: path.join(directory, 'third-profile') });
     await waitFor(() => reopen.child.exitCode !== null, 'additional instance to exit');
     assert.equal(reopen.child.exitCode, 0, reopen.output());

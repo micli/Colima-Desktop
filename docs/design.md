@@ -55,7 +55,7 @@ Build operations and history use an explicit Buildx builder connected to the sel
 Named Docker-context builders use `--context`; the `default` builder and `docker-container` builders use the selected local socket directly.
 The app stores builder preferences per instance and does not modify the Buildx command-line default.
 Containerd builds use the VM's BuildKit and image store. The app keeps a local history per profile, separate from Buildx history.
-The tray displays the selected instance's status and can stop that instance while it is running. The selected instance is the one the app is connected to, not necessarily the profile named default.
+The tray displays the selected instance's status and can stop that instance while it is running. The selected instance is the one the app is connected to, not necessarily the profile named default. The title-bar close button hides the window; the tray's Open action shows that same window instead of creating another. Quit still closes it.
 
 ## Security boundaries
 

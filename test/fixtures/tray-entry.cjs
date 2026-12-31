@@ -170,10 +170,12 @@ void (async () => {
   menu.items[3].click();
   await waitFor(() => first.webContents.executeJavaScript('!!document.querySelector("#language")'), 'settings');
   first.close();
-  await waitFor(() => BrowserWindow.getAllWindows().length === 0, 'window close');
+  await waitFor(() => !first.isDestroyed() && !first.isVisible(), 'window hidden');
+  assert.equal(BrowserWindow.getAllWindows().length, 1);
   assert.equal(app.isReady(), true);
   menu.items[7].click();
-  const reopened = await waitFor(() => BrowserWindow.getAllWindows()[0], 'window reopening');
+  await waitFor(() => first.isVisible(), 'hidden window shown');
+  const reopened = first;
   await waitFor(() => reopened.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'About after reopening');
   await closeAbout(reopened);
   menu.items[3].click();
@@ -189,9 +191,11 @@ void (async () => {
   ), 'tray operation progress');
   assert.equal(await reopened.webContents.executeJavaScript('document.querySelector(".app-content").inert'), true);
   reopened.close();
-  await waitFor(() => BrowserWindow.getAllWindows().length === 0, 'window close during operation');
+  await waitFor(() => !reopened.isDestroyed() && !reopened.isVisible(), 'window hidden during operation');
+  assert.equal(BrowserWindow.getAllWindows().length, 1);
   menu.items[3].click();
-  const duringOperation = await waitFor(() => BrowserWindow.getAllWindows()[0], 'window reopening during operation');
+  await waitFor(() => reopened.isVisible(), 'hidden window shown during operation');
+  const duringOperation = reopened;
   await waitFor(() => duringOperation.webContents.executeJavaScript(
     'document.querySelector(".operation-dialog")?.textContent.includes("Starting virtual machine")'
   ), 'restored tray operation progress');

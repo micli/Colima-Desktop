@@ -21,6 +21,18 @@ export function acquireSingleInstanceLock(app: Pick<App, 'getPath' | 'setPath' |
   }
 }
 
+export type WindowCloseAction = 'hide' | 'block' | 'close';
+
+/**
+ * The title-bar close button hides the window while the tray can show it again.
+ * Quit still closes it. A stop-on-quit in progress must not hide or close it.
+ */
+export function windowCloseAction(quitting: boolean, stopping: boolean, hasTray: boolean): WindowCloseAction {
+  if (stopping) return 'block';
+  if (!quitting && hasTray) return 'hide';
+  return 'close';
+}
+
 export function showOrCreateWindow(
   browserWindow: { getAllWindows(): Pick<BrowserWindow, 'isMinimized' | 'isVisible' | 'restore' | 'show' | 'focus'>[] },
   createWindow: () => void

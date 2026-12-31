@@ -91,7 +91,7 @@ No overall percentage is shown when overall progress cannot be determined. The i
 
 The menu bar or system tray shows the selected instance status and a stop action, as well as options to open the window, settings, and quit. The selected instance is the one the app is using, not necessarily a profile named default.
 Open **About Colima Desktop** from the sidebar, application menu, or tray. The window has tabs for basic information (including the GitHub link), third-party libraries, and the privacy notice.
-Status updates approximately every 30 seconds. Closing the window leaves the app running in the background; quitting does not stop Colima. Linux desktops need system tray support.
+Status updates approximately every 30 seconds. The title-bar close button hides the window; Open Colima Desktop in the tray shows that same window. Quitting does not stop Colima. Linux desktops need system tray support.
 
 </details>
 

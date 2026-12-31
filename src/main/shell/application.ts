@@ -11,7 +11,7 @@ import type { Locale } from '../../i18n';
 import { menuTemplate } from '../../menu';
 import { trayMenuTemplate } from '../../tray';
 import type { TrayState } from '../../tray';
-import { showOrCreateWindow } from '../../single-instance';
+import { showOrCreateWindow, windowCloseAction } from '../../single-instance';
 import { errorDetail } from '../../errors';
 import type { ColimaAction, ColimaOperation, ColimaSnapshot } from '../../types';
 import type { DesktopSession } from '../session';
@@ -48,6 +48,7 @@ export function createApplicationShell(services: ShellServices) {
   let trayState: TrayState = { kind: 'loading' };
   let trayRequest = 0;
   let trayTimer: NodeJS.Timeout | undefined;
+  let closeAllowed = false;
 
   function broadcastOperation(operation: ColimaOperation | null): void {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -135,7 +136,10 @@ export function createApplicationShell(services: ShellServices) {
     });
 
     window.on('close', (event) => {
-      if (services.quitHandler.isStopping()) event.preventDefault();
+      const action = windowCloseAction(closeAllowed, services.quitHandler.isStopping(), tray !== null);
+      if (action === 'close') return;
+      event.preventDefault();
+      if (action === 'hide') window.hide();
     });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -208,7 +212,8 @@ export function createApplicationShell(services: ShellServices) {
     stopTrayTimer() {
       if (trayTimer) clearInterval(trayTimer);
     },
-    hasTray: () => tray !== null
+    hasTray: () => tray !== null,
+    allowWindowClose() { closeAllowed = true; }
   };
 }
 

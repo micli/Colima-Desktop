@@ -50,7 +50,7 @@ containerd 日志会话通过虚拟机内的 `nerdctl logs` 跟随输出。读�
 命名 Docker 上下文的构建器使用 `--context`；`default` 和 `docker-container` 构建器直接使用所选实例的 Docker Socket。
 构建器偏好按实例保存，不修改 Buildx 命令行默认值。
 containerd 构建使用虚拟机内的 BuildKit 和镜像库。应用按实例保存本地构建历史，与 Buildx 历史分开。
-托盘状态及启停操作针对默认实例。
+托盘显示默认实例状态，并可停止正在运行的默认实例。
 
 ## 安全边界
 

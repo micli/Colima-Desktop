@@ -8,7 +8,7 @@ import test from 'node:test';
 
 const root = process.env.COLIMA_TEST_ROOT || path.resolve(__dirname, '../../..');
 
-test('Electron tray opens settings, survives window close, and starts the default instance', {
+test('Electron tray opens settings and survives window close during an instance operation', {
   skip: process.env.COLIMA_DESKTOP_E2E !== '1' ? 'set COLIMA_DESKTOP_E2E=1 with a graphical desktop' : false,
   timeout: 60_000
 }, async (t) => {

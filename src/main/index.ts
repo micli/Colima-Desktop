@@ -19,7 +19,7 @@ import { BuildTargetError, createBuildService, dockerfileSource } from './servic
 import { containerdShellArgs, createContainerdService } from './services/containerdService';
 import { containerdLogSource } from './services/containerdLogs';
 import { createContainerdBuildService } from './services/containerdBuildService';
-import { configDirectory, createSettingsService, inheritsIncusRuntime, newProfileUsesDefaultMirrors } from './services/settingsService';
+import { configDirectory, createSettingsService, inheritsIncusRuntime, newProfileUsesDefaultMirrors, profileCreateDefaults } from './services/settingsService';
 import { createDesktopPreferences } from './services/desktopPreferences';
 import { createQuitHandler } from './services/quitHandler';
 import { createTerminalService } from './services/terminalService';
@@ -208,9 +208,9 @@ async function refreshTray(): Promise<void> {
   if (request === trayRequest) updateTray();
 }
 
-async function performColima(action: unknown, profile: unknown, runtime?: unknown): Promise<void> {
+async function performColima(action: unknown, profile: unknown, runtime?: unknown, resources?: unknown): Promise<void> {
   if (actionInProgress) throw new ColimaError('errorBusy');
-  const validated = validateColimaOperation(action, profile, runtime);
+  const validated = validateColimaOperation(action, profile, runtime, resources);
   actionInProgress = true;
   colimaOperation = { ...validated, detail: '' };
   broadcastColimaOperation();
@@ -263,7 +263,9 @@ async function performColima(action: unknown, profile: unknown, runtime?: unknow
         throw new ColimaError('errorDefaultMirrors', { detail: errorDetail(error) });
       }
     }
-    await colima.perform(validated.action, validated.profile, { progress, mirrors, runtime: validated.runtime });
+    await colima.perform(validated.action, validated.profile, {
+      progress, mirrors, runtime: validated.runtime, resources: validated.resources
+    });
     if (validated.action === 'delete') await containerdBuilds.clear(validated.profile);
     if (configureAfterStart) {
       try {
@@ -508,8 +510,9 @@ if (lockError !== null) {
     }
   }));
   ipcMain.handle('colima:operation', () => colimaOperation);
-  ipcMain.handle('colima:perform', (_event, action: unknown, profile: unknown, runtime: unknown) =>
-    respond(() => performColima(action, profile, runtime)));
+  ipcMain.handle('colima:perform', (_event, action: unknown, profile: unknown, runtime: unknown, resources: unknown) =>
+    respond(() => performColima(action, profile, runtime, resources)));
+  ipcMain.handle('colima:create-defaults', () => respond(() => profileCreateDefaults()));
   ipcMain.handle('colima:select-profile', (_event, profile: unknown) => respond(async () => {
     if (actionInProgress) throw new ColimaError('errorBusy');
     if (!usableProfileName(profile)) throw new ColimaError('errorInvalidProfile');

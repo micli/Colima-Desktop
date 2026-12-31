@@ -5,7 +5,7 @@ import { trayMenuTemplate } from '../src/tray';
 import type { TrayState } from '../src/tray';
 import type { ColimaAction } from '../src/types';
 
-test('tray menu reflects the default instance and dispatches its actions', () => {
+test('tray menu reflects the default instance and can stop it', () => {
   const calls: string[] = [];
   const actions = {
     open: () => calls.push('open'),
@@ -20,31 +20,28 @@ test('tray menu reflects the default instance and dispatches its actions', () =>
   });
   const stopped = trayMenuTemplate('en-US', ready('Stopped'), false, actions);
   assert.equal(stopped[0]?.label, 'Default instance: Stopped');
-  assert.equal(stopped[5]?.enabled, true);
-  assert.equal(stopped[6]?.enabled, false);
-  stopped[5]?.click?.({} as never, {} as never, {} as never);
+  assert.equal(stopped[5]?.label, 'Stop default instance');
+  assert.equal(stopped[5]?.enabled, false);
   stopped[3]?.click?.({} as never, {} as never, {} as never);
-  assert.deepEqual(calls, ['start', 'settings']);
+  assert.deepEqual(calls, ['settings']);
 
   const running = trayMenuTemplate('zh-CN', ready('Running'), false, actions);
   assert.equal(running[0]?.label, '默认实例: 运行中');
-  assert.equal(running[5]?.enabled, false);
-  assert.equal(running[6]?.enabled, true);
-  assert.equal(trayMenuTemplate('en-US', ready(), false, actions)[5]?.enabled, true);
+  assert.equal(running[5]?.label, '停止默认实例');
+  assert.equal(running[5]?.enabled, true);
+  running[5]?.click?.({} as never, {} as never, {} as never);
+  assert.deepEqual(calls, ['settings', 'stop']);
+  assert.equal(trayMenuTemplate('en-US', ready(), false, actions)[5]?.enabled, false);
   for (const state of [ready('Starting'), { kind: 'loading' }, { kind: 'unavailable' }] satisfies TrayState[]) {
-    const menu = trayMenuTemplate('en-US', state, false, actions);
-    assert.equal(menu[5]?.enabled, false);
-    assert.equal(menu[6]?.enabled, false);
+    assert.equal(trayMenuTemplate('en-US', state, false, actions)[5]?.enabled, false);
   }
-  assert.equal(trayMenuTemplate('en-US', ready('Running'), true, actions)[6]?.enabled, false);
+  assert.equal(trayMenuTemplate('en-US', ready('Running'), true, actions)[5]?.enabled, false);
   const stoppedIncus = trayMenuTemplate('en-US', {
     kind: 'ready', snapshot: { instances: [{ name: 'default', status: 'Stopped', runtime: 'incus' }], version: '' }
   }, false, actions);
   assert.equal(stoppedIncus[5]?.enabled, false);
-  assert.equal(stoppedIncus[6]?.enabled, false);
   const runningIncus = trayMenuTemplate('en-US', {
     kind: 'ready', snapshot: { instances: [{ name: 'default', status: 'Running', runtime: 'incus' }], version: '' }
   }, false, actions);
-  assert.equal(runningIncus[5]?.enabled, false);
-  assert.equal(runningIncus[6]?.enabled, true);
+  assert.equal(runningIncus[5]?.enabled, true);
 });

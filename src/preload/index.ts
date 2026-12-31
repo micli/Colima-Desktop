@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BuildBuilderSelection, BuildHistorySnapshot, BuildOutcome, BuildSource, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, ImageTransferProgress, TerminalEvent, VolumeSizeReport, VolumeSnapshot } from '../types';
+import type { BuildBuilderSelection, BuildHistorySnapshot, BuildOutcome, BuildSource, ColimaInstallProgress, ColimaInstallResult, ColimaOperation, ColimaResult, ColimaSettings, ColimaSnapshot, ComponentSnapshot, ContainerCreateResult, ContainerImage, ContainerLogEvent, ContainerLogPage, ContainerMetrics, ContainerProperties, ContainerResourceUpdateResult, ContainerSummary, DesktopBridge, HubImage, HubLoginEvent, HubRepositoryPage, HubTagPage, ImageHistoryEntry, ImageSummary, ImageTransferProgress, ProfileCreateDefaults, TerminalEvent, VolumeSizeReport, VolumeSnapshot } from '../types';
 
 export type { ColimaAction, ColimaInstallResult, ColimaResult, ColimaSnapshot, ContainerSummary, DesktopBridge } from '../types';
 
@@ -39,6 +39,7 @@ const desktop: DesktopBridge = {
   components: () => invoke<ColimaResult<ComponentSnapshot>>('colima:components'),
   containerdVersion: (profile) => invoke<ColimaResult<string>>('colima:containerd-version', profile),
   perform: (...args) => invoke<ColimaResult<void>>('colima:perform', ...args),
+  createProfileDefaults: () => invoke<ColimaResult<ProfileCreateDefaults>>('colima:create-defaults'),
   selectProfile: (profile) => invoke<ColimaResult<{ profile: string; socketPath: string }>>('colima:select-profile', profile),
   colimaOperation: () => invoke<ColimaOperation | null>('colima:operation'),
   onColimaOperation: (listener) => {

@@ -26,7 +26,7 @@ See the [Colima installation documentation](https://colima.run/docs/installation
 
 ## Manage instances
 
-1. On the Instances page, start the default instance or create and start a named instance. Choose Docker (the default) or containerd. You cannot change its runtime without deleting the instance. Incus is not supported. Existing Incus instances can be stopped or deleted, but the app will not start them or manage their containers.
+1. On the Instances page, create and start an instance. Choose Docker (the default) or containerd, and set the CPU count, memory, and disk size. You cannot change its runtime without deleting the instance, and the disk can only be increased later. Incus is not supported. Existing Incus instances can be stopped or deleted, but the app will not start them or manage their containers.
 2. Select an instance in the list. The title bar shows its name and runtime. Management actions target the selected instance.
 3. Stop an instance when you no longer need it. Stopping does not delete its data.
 4. Before deleting an instance, stop it and back up its data. Deletion permanently removes the VM, configuration, containers, images, and volumes, but not files in host mount directories.
@@ -36,7 +36,7 @@ Creating an instance installs Colima if missing and checks Lima and the VM's QEM
 Success notices clear automatically without moving the page content. Errors remain visible.
 The selection returns to `default` when the application restarts. Switching instances does not change the host Docker context, but Colima may change it when starting an instance.
 The Containers, Images, Volumes, and Builds pages support Docker and containerd. Containerd operations use the selected instance's `default` namespace; they do not include Kubernetes's `k8s.io` namespace. Both runtimes support logs, metrics, and Docker Hub image search and pulls. Select a container name to view its properties; editing resource limits on containerd requires a nerdctl version that supports the update flags.
-The tray shows and controls the default instance. Closing the window leaves the app running in the background; quitting does not stop Colima.
+The tray shows the default instance status and can stop a running default instance. Closing the window leaves the app running in the background; quitting does not stop Colima.
 Linux desktop environments need system tray support.
 
 ## Manage containers and images

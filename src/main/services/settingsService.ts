@@ -5,10 +5,10 @@ import { isIP } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { isMap, parseDocument } from 'yaml';
-import { isIncusRuntime } from '../../colimaProfiles';
-import type { ColimaRuntime } from '../../colimaProfiles';
+import { defaultProfileCpu, defaultProfileDisk, defaultProfileMemory, isIncusRuntime, maximumProfileDisk, normalizeCreateResources } from '../../colimaProfiles';
+import type { ColimaRuntime, HostCapacity } from '../../colimaProfiles';
 import { defaultRegistryMirrors, registryMirrorLimit, validRegistryMirror } from '../../registryMirrors';
-import type { ColimaSettings, ColimaSettingsChanges } from '../../types';
+import type { ColimaSettings, ColimaSettingsChanges, ProfileCreateDefaults } from '../../types';
 
 function missing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
@@ -140,9 +140,54 @@ function parseConfig(text: string, revision: number, platform: NodeJS.Platform, 
       ? mirrors : null,
     mounts: JSON.stringify(data.mounts ?? null, null, 2),
     dns: network.dns == null ? [] : network.dns,
-    hostCpus: os.availableParallelism(),
+    ...hostCapacity()
+  };
+}
+
+export function hostCapacity(): HostCapacity {
+  return {
+    hostCpus: Math.max(1, os.availableParallelism()),
     hostMemory: Math.max(1, Math.floor(os.totalmem() / 1024 ** 3))
   };
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+export async function profileCreateDefaults(options: {
+  home?: string;
+  environment?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+} = {}): Promise<ProfileCreateDefaults> {
+  const host = hostCapacity();
+  const fallback: ProfileCreateDefaults = {
+    cpu: Math.min(defaultProfileCpu, host.hostCpus),
+    memory: Math.min(defaultProfileMemory, host.hostMemory),
+    disk: defaultProfileDisk,
+    ...host
+  };
+  const directory = await configDirectory(options.home ?? os.homedir(), options.environment ?? process.env, options.platform ?? process.platform);
+  let text: string;
+  try {
+    text = await fs.readFile(path.join(directory, '_templates', 'default.yaml'), 'utf8');
+  } catch (error) {
+    if (missing(error)) return fallback;
+    throw error;
+  }
+  const document = parseDocument(text, { uniqueKeys: true });
+  if (document.errors.length) throw document.errors[0];
+  if (!isMap(document.contents)) throw new Error('Colima template must be a YAML mapping');
+  const data = record(document.toJS({ maxAliasCount: 100 }), 'Colima template');
+  const cpu = finiteNumber(data.cpu);
+  const memory = finiteNumber(data.memory);
+  const disk = finiteNumber(data.disk);
+  const resources = normalizeCreateResources({
+    cpu: cpu !== undefined && Number.isInteger(cpu) && cpu >= 1 ? Math.min(cpu, host.hostCpus) : fallback.cpu,
+    memory: memory !== undefined && memory >= 1 ? Math.min(memory, host.hostMemory) : fallback.memory,
+    disk: disk !== undefined && Number.isSafeInteger(disk) && disk >= 1 && disk <= maximumProfileDisk ? disk : fallback.disk
+  }, host);
+  return resources ? { ...resources, ...host } : fallback;
 }
 
 function validateChanges(value: unknown, current: ColimaSettings, minimumDisk: number): ColimaSettingsChanges {

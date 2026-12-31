@@ -34,7 +34,7 @@ npm ci
 npm start
 ```
 
-Use the sidebar to install missing components, then start the default instance or create a named instance.
+Use the sidebar to install missing components, then create and start an instance.
 The first start may download a VM image.
 
 ## Installation and requirements
@@ -72,7 +72,7 @@ For platform-specific installation requirements, see the [Colima installation do
 <details>
 <summary>Instance management, progress, and tray behavior</summary>
 
-If Colima has not created an instance, select Start Default Instance on first launch. When creating a named instance, choose Docker or containerd. The runtime cannot change until you delete the instance. Incus is not supported.
+If Colima has not created an instance, create one on first launch. When creating an instance, choose Docker or containerd. The runtime cannot change until you delete the instance. Incus is not supported.
 Each instance is a separate VM with its own runtime, configuration, and container data.
 Creation uses Colima defaults; Colima may reuse previously retained data with the same name.
 The first start can take time while a VM image downloads. Stopping an instance does not delete its data.
@@ -89,7 +89,7 @@ While creating, deleting, starting, or stopping instances, installing Colima, cr
 The read-only progress log scrolls to the latest output as it arrives. When Docker supplies byte counts, the dialog also shows the current image layer's download progress.
 No overall percentage is shown when overall progress cannot be determined. The interface refreshes and becomes interactive again when the operation finishes.
 
-The menu bar or system tray shows the default instance status and start/stop actions, as well as options to open the window, settings, and quit.
+The menu bar or system tray shows the default instance status and a stop action, as well as options to open the window, settings, and quit.
 Open **About Colima Desktop** from the sidebar, application menu, or tray. The window has tabs for basic information (including the GitHub link), third-party libraries, and the privacy notice.
 Status updates approximately every 30 seconds. Closing the window leaves the app running in the background; quitting does not stop Colima. Linux desktops need system tray support.
 

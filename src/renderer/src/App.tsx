@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { translate } from '../../i18n';
-import { baseColimaRuntime, colimaRuntimes, isCreatableColimaRuntime, isIncusRuntime, managementRuntime, usableProfileName, validProfileName } from '../../colimaProfiles';
+import { baseColimaRuntime, colimaRuntimes, defaultProfileCpu, defaultProfileDisk, defaultProfileMemory, isCreatableColimaRuntime, isIncusRuntime, managementRuntime, maximumProfileDisk, normalizeCreateResources, usableProfileName, validProfileName } from '../../colimaProfiles';
+import type { HostCapacity } from '../../colimaProfiles';
 import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
-import type { ColimaInstance, ImageTransferProgress, LocalizedMessage } from '../../types';
+import type { ColimaInstance, ImageTransferProgress, LocalizedMessage, ProfileCreateDefaults } from '../../types';
 import { AboutDialog } from './AboutDialog';
 import { Builds } from './Builds';
 import { Containers } from './Containers';
@@ -128,6 +129,17 @@ export function App() {
   const [scopeLocked, setScopeLocked] = useState(false);
   const [profileName, setProfileName] = useState('');
   const [profileRuntime, setProfileRuntime] = useState('docker');
+  const [profileCpu, setProfileCpu] = useState(String(defaultProfileCpu));
+  const [profileMemory, setProfileMemory] = useState(String(defaultProfileMemory));
+  const [profileDisk, setProfileDisk] = useState(String(defaultProfileDisk));
+  const [createDefaults, setCreateDefaults] = useState<ProfileCreateDefaults>({
+    cpu: defaultProfileCpu,
+    memory: defaultProfileMemory,
+    disk: defaultProfileDisk,
+    hostCpus: Math.max(defaultProfileCpu, navigator.hardwareConcurrency || defaultProfileCpu),
+    hostMemory: defaultProfileMemory
+  });
+  const resourcesEdited = useRef(false);
   const instanceTrigger = useRef<HTMLElement | null>(null);
   const [hubAccount, setHubAccount] = useState<string | null>(null);
   const [hubAccountError, setHubAccountError] = useState<LocalizedMessage | null>(null);
@@ -137,6 +149,20 @@ export function App() {
   const contentRef = useRef<HTMLElement>(null);
   const terminalToggle = useRef<HTMLButtonElement>(null);
   const terminal = useTerminalPanel(desktop.activeProfile);
+  useEffect(() => {
+    if (!window.desktop) return;
+    let active = true;
+    void window.desktop.createProfileDefaults().then((result) => {
+      if (active) setCreateDefaults(unwrap(result));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (instanceDialog?.kind !== 'create' || resourcesEdited.current) return;
+    setProfileCpu(String(createDefaults.cpu));
+    setProfileMemory(String(createDefaults.memory));
+    setProfileDisk(String(createDefaults.disk));
+  }, [instanceDialog, createDefaults]);
   useEffect(() => {
     if (!window.desktop) return;
     const removeSettings = window.desktop.onOpenSettings(() => {
@@ -160,15 +186,12 @@ export function App() {
   const t: Translate = (key, parameters) => translate(locale, key, parameters);
   const instances = snapshot?.instances ?? null;
   const running = instances?.filter((item) => item.status === 'Running').length ?? null;
-  const defaultInstance = instances?.find((item) => item.name === 'default');
   const selectedInstance = instances?.find((item) => item.name === desktop.activeProfile);
   const canStopSelected = selectedInstance?.status === 'Running';
   const reportedRuntime = selectedInstance?.runtime;
   const selectedRuntime = baseColimaRuntime(reportedRuntime) ?? (typeof reportedRuntime === 'string' ? reportedRuntime : '');
   const runtime = selectedInstance ? managementRuntime(reportedRuntime) : null;
   const selectedIncus = isIncusRuntime(reportedRuntime);
-  const defaultIncus = isIncusRuntime(defaultInstance?.runtime);
-  const canStartDefault = instances !== null && (!defaultInstance || defaultInstance.status === 'Stopped') && !defaultIncus;
   const canStartSelected = instances !== null && !selectedIncus &&
     (selectedInstance?.status === 'Stopped' || !selectedInstance && desktop.activeProfile === 'default');
   const resourceAvailable = !!canStopSelected && !!runtime && (runtime !== 'docker' || !!desktop.socketPath);
@@ -189,6 +212,10 @@ export function App() {
   const filtered = instances?.filter((item) => item.name.toLocaleLowerCase().includes(query)) ?? [];
   const profileExists = !!instances?.some((item) => item.name === profileName);
   const canUseRuntime = isCreatableColimaRuntime(profileRuntime);
+  const hostLimits: HostCapacity = { hostCpus: createDefaults.hostCpus, hostMemory: createDefaults.hostMemory };
+  const profileResources = normalizeCreateResources({
+    cpu: Number(profileCpu), memory: Number(profileMemory), disk: Number(profileDisk)
+  }, hostLimits);
   const canCreateInstance = !!instances || components?.colima.status === 'installed' || components?.colima.status === 'missing';
   const blocked = busy || scopeLocked;
 
@@ -300,14 +327,14 @@ export function App() {
                 <p>{t('pageDescription')}</p>
               </div>
               <div className="instance-heading-actions">
-                <button id="start-default" className="button" type="button" disabled={!canStartDefault || busy}
-                  title={defaultIncus ? t('errorRuntimeUnsupported') : undefined} onClick={() => void desktop.perform('start', 'default')}>
-                  <Icon name="play" /><span>{t(busy ? 'operationInProgress' : 'startDefault')}</span>
-                </button>
                 <button id="create-instance" className="button button-primary" type="button" disabled={!canCreateInstance || busy} onClick={(event) => {
                   instanceTrigger.current = event.currentTarget;
+                  resourcesEdited.current = false;
                   setProfileName('');
                   setProfileRuntime('docker');
+                  setProfileCpu(String(createDefaults.cpu));
+                  setProfileMemory(String(createDefaults.memory));
+                  setProfileDisk(String(createDefaults.disk));
                   setInstanceDialog({ kind: 'create' });
                 }}><Icon name="plus" />{t('createProfile')}</button>
               </div>
@@ -366,9 +393,6 @@ export function App() {
                 </table>
               </div>
               <div className="table-footer instance-table-footer" id="table-count">
-                <span>{instances && !defaultInstance && desktop.activeProfile !== 'default' &&
-                  <button id="use-default-instance" className="text-button" type="button" disabled={busy}
-                    onClick={() => void desktop.selectProfile('default')}>{t('actionLabel', { action: t('profileUse'), name: 'default' })}</button>}</span>
                 <span>{instances ? t('shownCount', { shown: filtered.length, total: instances.length }) : t(loadError ? 'instancesUnavailable' : 'loadingInstances')}</span>
               </div>
             </section>
@@ -433,13 +457,13 @@ export function App() {
       </footer>
       </div>
       {instanceDialog && <div className="dialog-backdrop" inert={blocked} onKeyDown={(event) => dialogKeys(event, closeInstanceDialog)}>
-        <div className="confirm-dialog" role={instanceDialog.kind === 'delete' ? 'alertdialog' : 'dialog'} aria-modal="true"
+        <div className={`confirm-dialog${instanceDialog.kind === 'create' ? ' instance-dialog' : ''}`} role={instanceDialog.kind === 'delete' ? 'alertdialog' : 'dialog'} aria-modal="true"
           aria-labelledby="instance-dialog-title" aria-describedby="instance-dialog-description">
           {instanceDialog.kind === 'create' ? <form onSubmit={(event) => {
             event.preventDefault();
-            if (!validProfileName(profileName) || profileExists || !isCreatableColimaRuntime(profileRuntime) || !canUseRuntime) return;
+            if (!validProfileName(profileName) || profileExists || !isCreatableColimaRuntime(profileRuntime) || !canUseRuntime || !profileResources) return;
             closeInstanceDialog();
-            void desktop.perform('create', profileName, profileRuntime);
+            void desktop.perform('create', profileName, profileRuntime, profileResources);
           }}>
             <h2 id="instance-dialog-title">{t('createProfile')}</h2>
             <p id="instance-dialog-description">{t('createProfileDescription')}</p>
@@ -453,9 +477,25 @@ export function App() {
               </select>
               <small id="profile-runtime-hint">{t('profileRuntimeHint')}</small>
             </label>
+            <div className="instance-resources">
+              <label className="settings-field"><span>{t('settingsCpu')}</span>
+                <input id="profile-cpu" type="number" min="1" max={hostLimits.hostCpus} step="1" value={profileCpu} aria-describedby="profile-resources-hint"
+                  onChange={(event) => { resourcesEdited.current = true; setProfileCpu(event.currentTarget.value); }} />
+              </label>
+              <label className="settings-field"><span>{t('settingsMemory')}</span>
+                <input id="profile-memory" type="number" min="1" max={hostLimits.hostMemory} step="0.5" value={profileMemory} aria-describedby="profile-resources-hint"
+                  onChange={(event) => { resourcesEdited.current = true; setProfileMemory(event.currentTarget.value); }} />
+              </label>
+              <label className="settings-field"><span>{t('settingsDisk')}</span>
+                <input id="profile-disk" type="number" min="1" max={maximumProfileDisk} step="1" value={profileDisk} aria-describedby="profile-resources-hint"
+                  onChange={(event) => { resourcesEdited.current = true; setProfileDisk(event.currentTarget.value); }} />
+              </label>
+            </div>
+            <small id="profile-resources-hint" className="settings-hint instance-resources-hint">{t('profileResourcesHint')}</small>
             {profileName && (!validProfileName(profileName) || profileExists) && <p role="alert">{t(profileExists ? 'profileExisting' : 'profileNameInvalid')}</p>}
+            {!profileResources && <p role="alert">{t('profileResourcesInvalid')}</p>}
             <div className="dialog-actions"><button type="button" className="button" onClick={closeInstanceDialog}>{t('cancel')}</button>
-              <button type="submit" className="button button-primary" disabled={!validProfileName(profileName) || profileExists || !canUseRuntime}>{t('createAndStart')}</button></div>
+              <button type="submit" className="button button-primary" disabled={!validProfileName(profileName) || profileExists || !canUseRuntime || !profileResources}>{t('createAndStart')}</button></div>
           </form> : <>
             <h2 id="instance-dialog-title">{t('deleteProfile')}</h2>
             <p id="instance-dialog-description">{t('profileDeleteWarning', { name: instanceDialog.name })}</p>

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { createSettingsService, inheritsIncusRuntime, newProfileUsesDefaultMirrors } from '../src/main/services/settingsService';
+import { createSettingsService, hostCapacity, inheritsIncusRuntime, newProfileUsesDefaultMirrors, profileCreateDefaults } from '../src/main/services/settingsService';
 import { defaultRegistryMirrors } from '../src/registryMirrors';
 
 const config = `# Existing Colima configuration
@@ -250,6 +250,39 @@ test('respects custom registry mirrors and runtimes in new instance templates', 
   assert.equal(await newProfileUsesDefaultMirrors({ ...options, runtime: 'docker' }), true);
   fs.writeFileSync(file, 'docker: [\n');
   await assert.rejects(newProfileUsesDefaultMirrors(options));
+});
+
+test('uses Colima defaults and template resource values for a new instance', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-create-defaults-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const options = { home, environment: {}, platform: 'darwin' as const };
+  const host = hostCapacity();
+  const fallback = await profileCreateDefaults(options);
+  assert.deepEqual(fallback, {
+    cpu: Math.min(2, host.hostCpus),
+    memory: Math.min(2, host.hostMemory),
+    disk: 100,
+    ...host
+  });
+  const templates = path.join(home, '.colima', '_templates');
+  fs.mkdirSync(templates, { recursive: true });
+  const file = path.join(templates, 'default.yaml');
+  fs.writeFileSync(file, 'cpu: 1\nmemory: 1.5\ndisk: 60\nruntime: docker\n');
+  assert.deepEqual(await profileCreateDefaults(options), {
+    cpu: 1,
+    memory: Math.min(1.5, host.hostMemory),
+    disk: 60,
+    ...host
+  });
+  fs.writeFileSync(file, 'cpu: 999\nmemory: 0\ndisk: -1\n');
+  assert.deepEqual(await profileCreateDefaults(options), {
+    cpu: host.hostCpus,
+    memory: Math.min(2, host.hostMemory),
+    disk: 100,
+    ...host
+  });
+  fs.writeFileSync(file, 'cpu: [\n');
+  await assert.rejects(profileCreateDefaults(options));
 });
 
 test('initializes Docker settings expressed as a YAML alias without altering the anchor', async (t) => {

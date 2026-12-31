@@ -4,9 +4,10 @@ import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { errorDetail } from '../../errors';
-import { isCreatableColimaRuntime, nerdctlArgs, nerdctlGuestArgs, usableProfileName, validProfileName } from '../../colimaProfiles';
-import type { CreatableColimaRuntime } from '../../colimaProfiles';
+import { createResourceFlags, isCreatableColimaRuntime, nerdctlArgs, nerdctlGuestArgs, normalizeCreateResources, usableProfileName, validProfileName } from '../../colimaProfiles';
+import type { ColimaCreateResources, CreatableColimaRuntime } from '../../colimaProfiles';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
+import { hostCapacity } from './settingsService';
 import type { ColimaAction, ColimaInstance, ColimaSnapshot, ComponentSnapshot, ComponentStatus } from '../../types';
 
 const execFileAsync = promisify(execFile);
@@ -30,10 +31,11 @@ export class ColimaError extends Error {
 }
 
 type ValidatedColimaOperation = { profile: string } & (
-  { action: 'create'; runtime: CreatableColimaRuntime } | { action: Exclude<ColimaAction, 'create'>; runtime?: never }
+  { action: 'create'; runtime: CreatableColimaRuntime; resources?: ColimaCreateResources } |
+  { action: Exclude<ColimaAction, 'create'>; runtime?: never; resources?: never }
 );
 
-export function validateColimaOperation(action: unknown, profile: unknown, runtime?: unknown): ValidatedColimaOperation {
+export function validateColimaOperation(action: unknown, profile: unknown, runtime?: unknown, resources?: unknown): ValidatedColimaOperation {
   if (action !== 'start' && action !== 'stop' && action !== 'create' && action !== 'delete') throw new ColimaError('errorInvalidAction');
   if (typeof profile !== 'string' || !profile.trim() || profile.length > 255 || profile.includes('\0')) {
     throw new ColimaError('errorInvalidProfile');
@@ -43,9 +45,13 @@ export function validateColimaOperation(action: unknown, profile: unknown, runti
   }
   if (action === 'create') {
     if (!isCreatableColimaRuntime(runtime)) throw new ColimaError('errorInvalidRuntime');
-    return { action, profile, runtime };
+    if (resources === undefined) return { action, profile, runtime };
+    const normalized = normalizeCreateResources(resources, hostCapacity());
+    if (!normalized) throw new ColimaError('errorInvalidResources');
+    return { action, profile, runtime, resources: normalized };
   }
   if (runtime !== undefined) throw new ColimaError('errorInvalidRuntime');
+  if (resources !== undefined) throw new ColimaError('errorInvalidResources');
   return { action, profile };
 }
 
@@ -282,16 +288,19 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
       return /(?:^|\s)--registry-mirror(?:[=\s,]|$)/m.test(await run(['start', '--help'], 15_000));
     },
 
-    async perform(action: unknown, profile: unknown, { progress, mirrors = [], runtime }: {
+    async perform(action: unknown, profile: unknown, { progress, mirrors = [], runtime, resources }: {
       progress?: (line: string) => void;
       mirrors?: readonly string[];
       runtime?: unknown;
+      resources?: unknown;
     } = {}): Promise<void> {
-      const validated = validateColimaOperation(action, profile, runtime);
+      const validated = validateColimaOperation(action, profile, runtime, resources);
       const command = validated.action === 'create' ? 'start' : validated.action;
       const flags = validated.action === 'delete' ? ['--data', '--force']
         : validated.action === 'start' || validated.runtime === 'docker' ? mirrors.map((mirror) => `--registry-mirror=${mirror}`) : [];
-      if (validated.action === 'create') flags.unshift(`--runtime=${validated.runtime}`);
+      if (validated.action === 'create') {
+        flags.unshift(`--runtime=${validated.runtime}`, ...(validated.resources ? createResourceFlags(validated.resources) : []));
+      }
       await run([command, `--profile=${validated.profile}`, ...flags], 30 * 60_000, progress);
     }
   };

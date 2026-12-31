@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createResourceFlags, normalizeCreateResources } from '../src/colimaProfiles';
 import { ColimaError, commandEnvironment, createColima, parseInstances } from '../src/main/services/colimaService';
 import { createColimaInstaller } from '../src/main/services/colimaInstaller';
 import { defaultRegistryMirrors } from '../src/registryMirrors';
@@ -139,6 +140,26 @@ test('creates and completely deletes named profiles without accepting aliases or
   for (const name of ['DEV', 'Dev_1', 'a'.repeat(53)]) {
     await assert.rejects(colima.perform('create', name), hasKey('errorInvalidProfile'));
   }
+});
+
+test('passes CPU, memory, and disk only when creating an instance', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-create-resources-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const log = path.join(directory, 'commands.log');
+  const colima = createColima({ executable, environment: { ...environment, FAKE_COLIMA_LOG: log } });
+  const host = { hostCpus: 8, hostMemory: 16 };
+  assert.deepEqual(normalizeCreateResources({ cpu: 4, memory: 1.5, disk: 20 }, host), { cpu: 4, memory: 1.5, disk: 20 });
+  assert.deepEqual(createResourceFlags({ cpu: 4, memory: 1.5, disk: 20 }), ['--cpus=4', '--memory=1.5', '--disk=20']);
+  assert.equal(normalizeCreateResources({ cpu: 4, memory: 1.2346, disk: 20 }, host)?.memory, 1.235);
+  assert.equal(normalizeCreateResources({ cpu: 9, memory: 1, disk: 20 }, host), null);
+  assert.equal(normalizeCreateResources({ cpu: 1, memory: 1, disk: 20, extra: true }, host), null);
+  await colima.perform('create', 'sized', { runtime: 'containerd', resources: { cpu: 1, memory: 1, disk: 40 } });
+  await assert.rejects(colima.perform('create', 'sized', { runtime: 'docker', resources: { cpu: 0, memory: 1, disk: 40 } }), hasKey('errorInvalidResources'));
+  await assert.rejects(colima.perform('start', 'sized', { resources: { cpu: 1, memory: 1, disk: 40 } }), hasKey('errorInvalidResources'));
+  const commands: { args: string[] }[] = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.deepEqual(commands.map((command) => command.args), [
+    ['start', '--profile=sized', '--runtime=containerd', '--cpus=1', '--memory=1', '--disk=40']
+  ]);
 });
 
 test('passes default mirrors to Colima when starting a new instance', async (t) => {

@@ -26,23 +26,29 @@ function closeAbout(window) {
   return window.webContents.executeJavaScript('document.querySelector(".about-footer button").click()');
 }
 
+const defaultStartReady = '!![...document.querySelectorAll("#instance-rows tr")].find((row) => row.querySelector(".instance-name")?.textContent === "default")?.querySelector(".row-action:not(:disabled)")';
+const startDefaultInstance = `(() => {
+  const button = [...document.querySelectorAll('#instance-rows tr')].find((row) => row.querySelector('.instance-name')?.textContent === 'default')?.querySelector('.row-action');
+  if (!button || button.disabled) return false;
+  button.focus();
+  button.click();
+  return true;
+})()`;
+
 require(path.join(process.env.COLIMA_TEST_BUILD_DIR || path.join(process.cwd(), 'out'), 'main', 'index.js'));
 
 void (async () => {
   await app.whenReady();
-  await waitFor(() => menu?.items[5]?.enabled, 'tray and stopped instance');
+  await waitFor(() => menu?.items.length === 9, 'tray menu');
   const first = await waitFor(() => BrowserWindow.getAllWindows()[0], 'window');
   await waitFor(() => first.webContents.executeJavaScript('!!window.desktop && !!document.querySelector("#open-settings")'), 'renderer');
   await waitFor(() => first.webContents.executeJavaScript('document.querySelector("#total-count")?.textContent === "1"'), 'initial profile');
-  await waitFor(() => menu.items[5].enabled, 'start action after initial profile');
   await first.webContents.executeJavaScript('window.testProfileSelection = window.desktop.selectProfile("missing"); void 0');
-  await waitFor(() => !menu.items[5].enabled, 'disabled start action during profile selection');
   const profileSelection = await first.webContents.executeJavaScript('window.testProfileSelection');
   assert.equal(profileSelection.error.key, 'errorProfileMissing');
-  await waitFor(() => menu.items[5].enabled, 'start action after failed profile selection');
+  await waitFor(() => first.webContents.executeJavaScript('!document.querySelector(".operation-dialog")'), 'profile selection finished');
   await first.webContents.executeJavaScript('window.desktop.setLocale("zh-CN")');
-  assert.equal(menu.items[5].label, '启动默认实例');
-  menu.items[8].click();
+  menu.items[7].click();
   await waitFor(() => first.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'modal About window');
   const about = await first.webContents.executeJavaScript(`(() => {
     const dialog = document.querySelector('.about-dialog');
@@ -143,7 +149,7 @@ void (async () => {
     await waitFor(() => first.webContents.executeJavaScript(`document.documentElement.lang === ${JSON.stringify(language)}`), 'language change');
     await first.webContents.executeJavaScript('document.querySelector("#settings-close").click()');
     await waitFor(() => first.webContents.executeJavaScript('!document.querySelector("#settings-close")'), 'settings close');
-    menu.items[8].click();
+    menu.items[7].click();
     const text = await waitFor(() => first.webContents.executeJavaScript('document.querySelector(".about-dialog")?.textContent'), 'translated About window');
     assert.ok(text.includes(heading));
     assert.ok(!text.toLowerCase().includes(excluded.toLowerCase()));
@@ -166,14 +172,16 @@ void (async () => {
   first.close();
   await waitFor(() => BrowserWindow.getAllWindows().length === 0, 'window close');
   assert.equal(app.isReady(), true);
-  menu.items[8].click();
+  menu.items[7].click();
   const reopened = await waitFor(() => BrowserWindow.getAllWindows()[0], 'window reopening');
   await waitFor(() => reopened.webContents.executeJavaScript('document.querySelector(".about-dialog")?.matches(":modal")'), 'About after reopening');
   await closeAbout(reopened);
   menu.items[3].click();
   await waitFor(() => reopened.webContents.executeJavaScript('!!document.querySelector("#language")'), 'settings after reopening');
-  await waitFor(() => menu.items[5].enabled, 'start action');
-  menu.items[5].click();
+  await reopened.webContents.executeJavaScript('document.querySelector("#settings-close").click()');
+  await waitFor(() => reopened.webContents.executeJavaScript('!document.querySelector("#settings-close")'), 'settings closed before start');
+  await waitFor(() => reopened.webContents.executeJavaScript(defaultStartReady), 'default start action');
+  await reopened.webContents.executeJavaScript(startDefaultInstance);
   await waitFor(() => fs.existsSync(process.env.FAKE_COLIMA_LOG) &&
     fs.readFileSync(process.env.FAKE_COLIMA_LOG, 'utf8').includes('"start","--profile=default"'), 'start command');
   await waitFor(() => reopened.webContents.executeJavaScript(
@@ -187,7 +195,7 @@ void (async () => {
   await waitFor(() => duringOperation.webContents.executeJavaScript(
     'document.querySelector(".operation-dialog")?.textContent.includes("Starting virtual machine")'
   ), 'restored tray operation progress');
-  menu.items[8].click();
+  menu.items[7].click();
   assert.equal(await duringOperation.webContents.executeJavaScript('!!document.querySelector(".about-dialog")'), false);
   await waitFor(() => duringOperation.webContents.executeJavaScript(
     'document.querySelector(".operation-dialog")?.textContent.includes("正在刷新状态") && document.querySelector(".app-content").inert'
@@ -199,11 +207,11 @@ void (async () => {
   await closeAbout(duringOperation);
   await duringOperation.webContents.executeJavaScript('document.querySelector("#settings-close")?.click()');
   await waitFor(() => duringOperation.webContents.executeJavaScript(
-    '!!document.querySelector(".app-layout:not([hidden]) #start-default:not(:disabled)")'
+    `!!document.querySelector(".app-layout:not([hidden])") && ${defaultStartReady}`
   ), 'instance page ready');
   const headingTop = () => duringOperation.webContents.executeJavaScript('document.querySelector(".page-heading").getBoundingClientRect().top');
   const initialHeadingTop = await headingTop();
-  await duringOperation.webContents.executeJavaScript('document.querySelector("#start-default").click()');
+  await duringOperation.webContents.executeJavaScript(startDefaultInstance);
   await waitFor(() => duringOperation.webContents.executeJavaScript(
     'document.querySelector("#notice:not([hidden])")?.textContent.includes("default 已启动。") && !document.querySelector(".app-content").inert'
   ), 'visible start confirmation');
@@ -211,7 +219,7 @@ void (async () => {
   await waitFor(() => duringOperation.webContents.executeJavaScript('document.querySelector("#notice").hidden'), 'start confirmation expires');
   assert.equal(await headingTop(), initialHeadingTop);
   console.log('TRAY_E2E_OK');
-  menu.items[9].click();
+  menu.items[8].click();
 })().catch((error) => {
   console.error(error);
   app.exit(1);

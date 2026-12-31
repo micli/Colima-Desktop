@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import type { Locale, TranslationKey, TranslationParameters } from './i18n';
-import type { CreatableColimaRuntime } from './colimaProfiles';
+import type { ColimaCreateResources, CreatableColimaRuntime } from './colimaProfiles';
 
 export interface LocalizedMessage {
   key: TranslationKey;
@@ -316,9 +316,14 @@ export interface ColimaSettingsChanges {
   modelRunner?: ModelRunner;
 }
 
+export interface ProfileCreateDefaults extends ColimaCreateResources {
+  hostCpus: number;
+  hostMemory: number;
+}
+
 export type ColimaAction = 'start' | 'stop' | 'create' | 'delete';
 export type ColimaOperationArgs =
-  | [action: 'create', profile: string, runtime: CreatableColimaRuntime]
+  | [action: 'create', profile: string, runtime: CreatableColimaRuntime, resources?: ColimaCreateResources]
   | [action: Exclude<ColimaAction, 'create'>, profile: string];
 export type ContainerAction = 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove';
 
@@ -356,6 +361,7 @@ export interface DesktopBridge {
   components(): Promise<ColimaResult<ComponentSnapshot>>;
   containerdVersion(profile: string): Promise<ColimaResult<string>>;
   perform(...args: ColimaOperationArgs): Promise<ColimaResult<void>>;
+  createProfileDefaults(): Promise<ColimaResult<ProfileCreateDefaults>>;
   selectProfile(profile: string): Promise<ColimaResult<{ profile: string; socketPath: string }>>;
   colimaOperation(): Promise<ColimaOperation | null>;
   onColimaOperation(listener: (operation: ColimaOperation | null) => void): () => void;

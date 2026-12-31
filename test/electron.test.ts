@@ -776,8 +776,8 @@ test('Electron fills the operation dialog with a scrolling log and bottom-aligne
   });
   const window = await connectToWindow(child, () => output);
   t.after(() => window.socket.close());
-  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#start-default:not(:disabled)')"), 'start action');
-  await window.evaluate("document.querySelector('#start-default').click()");
+  await waitFor(() => window.evaluate<boolean>("!![...document.querySelectorAll('#instance-rows tr')].find((row) => row.querySelector('.instance-name')?.textContent === 'default')?.querySelector('.row-action:not(:disabled)')"), 'start action');
+  await window.evaluate("(() => { const button = [...document.querySelectorAll('#instance-rows tr')].find((row) => row.querySelector('.instance-name')?.textContent === 'default').querySelector('.row-action'); button.focus(); button.click(); })()");
   await waitFor(async () => (await window.evaluate<string>("document.querySelector('.operation-output')?.value || ''")).includes('Starting virtual machine'), 'Colima operation progress');
   const layout = await window.evaluate<{ rightGap: number; leftGap: number; bottomGap: number; scrollable: boolean; atLatest: boolean }>(`(() => {
     const dialog = document.querySelector('.operation-dialog');
@@ -992,7 +992,7 @@ exit 1
   await first.evaluate("document.querySelector('#refresh').click()");
   await waitFor(() => first.evaluate<boolean>("!!document.querySelector('#install-colima')"), 'installation button after Buildx removal');
 
-  await first.evaluate("document.querySelector('#start-default').focus(); document.querySelector('#start-default').click()");
+  await first.evaluate("(() => { const button = [...document.querySelectorAll('#instance-rows tr')].find((row) => row.querySelector('.instance-name')?.textContent === 'default').querySelector('.row-action'); button.focus(); button.click(); })()");
   await waitFor(async () => (await first.evaluate<string>("document.querySelector('.operation-output')?.value || ''")).includes('Starting virtual machine'), 'Colima operation progress');
   assert.equal(await first.evaluate<boolean>("document.querySelector('.app-content').inert"), true);
   assert.equal(await first.evaluate<boolean>("document.activeElement === document.querySelector('.operation-dialog')"), true);
@@ -1020,12 +1020,12 @@ exit 1
     (await first.evaluate<string>("document.querySelector('#notice').textContent")).includes('default 已啟動。')
   ), 'localized start notice');
   await waitFor(() => first.evaluate<boolean>("!document.querySelector('.operation-dialog') && !document.querySelector('.app-content').inert"), 'Colima operation unlock');
-  await waitFor(() => first.evaluate<boolean>("document.activeElement === document.querySelector('#start-default')"), 'focus restored after operation');
+  await waitFor(() => first.evaluate<boolean>("document.activeElement === [...document.querySelectorAll('#instance-rows tr')].find((row) => row.querySelector('.instance-name')?.textContent === 'default')?.querySelector('.row-action')"), 'focus restored after operation');
   await first.evaluate("document.querySelector('#instance-rows tr:nth-child(2) .row-action').click()");
   await waitFor(async () => (await first.evaluate<string>("document.querySelector('.operation-dialog')?.textContent || ''")).includes('正在停止 dev'), 'stop operation progress');
   await waitFor(async () => (await first.evaluate<string>("document.querySelector('#notice').textContent")).includes('dev 已停止。'), 'stop notice');
   await waitFor(() => first.evaluate<boolean>("!document.querySelector('.operation-dialog') && !document.querySelector('.app-content').inert"), 'stop operation unlock');
-  await first.evaluate("document.querySelector('#start-default').click()");
+  await first.evaluate("(() => { const button = [...document.querySelectorAll('#instance-rows tr')].find((row) => row.querySelector('.instance-name')?.textContent === 'default').querySelector('.row-action'); button.click(); })()");
   await waitFor(async () => (await first.evaluate<string>("document.querySelector('#notice').textContent")).includes('default 已啟動。'), 'start notice after stopping');
   await waitFor(() => first.evaluate<boolean>("!document.querySelector('.operation-dialog')"), 'second start unlock');
   const actionError = path.join(directory, 'action-error');
@@ -1035,7 +1035,7 @@ exit 1
   await waitFor(async () => (await first.evaluate<string>("document.querySelector('#error-text').textContent")).includes('fixture stop failure'), 'stop error');
   await waitFor(() => first.evaluate<boolean>("!document.querySelector('.operation-dialog') && !document.querySelector('.app-content').inert"), 'failed stop unlock');
   fs.unlinkSync(actionError);
-  await first.evaluate("document.querySelector('#start-default').click()");
+  await first.evaluate("(() => { const button = [...document.querySelectorAll('#instance-rows tr')].find((row) => row.querySelector('.instance-name')?.textContent === 'default').querySelector('.row-action'); button.click(); })()");
   await waitFor(async () => (await first.evaluate<string>("document.querySelector('#notice').textContent")).includes('default 已啟動。'), 'start notice after failure');
   await waitFor(() => first.evaluate<boolean>("!document.querySelector('.operation-dialog')"), 'start unlock after failure');
   await changeLanguage(first, 'en-US');
@@ -4136,14 +4136,12 @@ test('Electron isolates local instance data and safely creates and deletes profi
   profiles.splice(profiles.indexOf(defaultProfile), 1);
   writeList();
   await window.evaluate("document.querySelector('#nav-instances').click(); document.querySelector('#refresh').click()");
-  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('#use-default-instance:not(:disabled)')"), 'missing default selection');
-  await window.evaluate("document.querySelector('#use-default-instance').click()");
-  await waitFor(() => window.evaluate<boolean>("document.querySelector('.topbar-profile-name').textContent === 'default' && !document.querySelector('.operation-dialog')"), 'missing default selected');
+  await waitFor(() => window.evaluate<boolean>("!document.querySelector('#use-default-instance') && document.querySelector('.topbar-profile-name').textContent === 'Dev_1'"), 'missing default stays selected');
   assert.doesNotMatch(fs.readFileSync(commandLog, 'utf8'), /"start","--profile=default"/);
   profiles.unshift(defaultProfile);
   writeList();
   await window.evaluate("document.querySelector('#refresh').click()");
-  await waitFor(() => window.evaluate<boolean>("!!document.querySelector('[aria-label=\"Current default\"]')"), 'default instance restored');
+  await waitFor(() => window.evaluate<boolean>("[...document.querySelectorAll('.instance-name')].some((item) => item.textContent === 'default')"), 'default instance restored');
   await window.evaluate("document.querySelector('#nav-instances').click(); document.querySelector('#create-instance').click()");
   assert.deepEqual(await window.evaluate<string[]>("[...document.querySelector('#profile-runtime').options].map(option => option.value)"),
     ['docker', 'containerd']);
@@ -4161,9 +4159,18 @@ test('Electron isolates local instance data and safely creates and deletes profi
     const runtime = document.querySelector('#profile-runtime');
     runtime.value = 'containerd';
     runtime.dispatchEvent(new Event('change', { bubbles: true }));
-    document.querySelector('#instance-dialog-title').parentElement.querySelector('[type=submit]').click();
+    const set = (id, value) => {
+      const field = document.querySelector(id);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('#profile-cpu', '1');
+    set('#profile-memory', '1');
+    set('#profile-disk', '40');
   })()`);
-  await waitFor(() => fs.existsSync(commandLog) && fs.readFileSync(commandLog, 'utf8').includes('"start","--profile=sandbox","--runtime=containerd"]'), 'create command');
+  await waitFor(() => window.evaluate<boolean>("document.querySelector('#profile-cpu').value === '1' && document.querySelector('#profile-disk').value === '40' && !document.querySelector('#instance-dialog-title').parentElement.querySelector('[type=submit]').disabled"), 'create resources');
+  await window.evaluate("document.querySelector('#instance-dialog-title').parentElement.querySelector('[type=submit]').click()");
+  await waitFor(() => fs.existsSync(commandLog) && fs.readFileSync(commandLog, 'utf8').includes('"start","--profile=sandbox","--runtime=containerd","--cpus=1","--memory=1","--disk=40"]'), 'create command');
   profiles.push({ name: 'sandbox', status: 'Running', runtime: 'containerd', cpus: 2 });
   writeList();
   await waitFor(() => window.evaluate<boolean>("document.querySelector('.topbar-profile-name').textContent === 'sandbox' && !document.querySelector('.operation-dialog')"), 'created instance selection');

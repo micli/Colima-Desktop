@@ -47,7 +47,7 @@ Build operations and history use an explicit Buildx builder connected to the sel
 Named Docker-context builders use `--context`; the `default` builder and `docker-container` builders use the selected local socket directly.
 The app stores builder preferences per instance and does not modify the Buildx command-line default.
 Containerd builds use the VM's BuildKit and image store. The app keeps a local history per profile, separate from Buildx history.
-The tray displays and controls the default instance.
+The tray displays the default instance status and can stop a running default instance.
 
 ## Security boundaries
 

@@ -45,3 +45,48 @@ export function validProfileName(value: unknown): value is string {
   return usableProfileName(value) && value.length <= 52 &&
     /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(value);
 }
+
+export const defaultProfileCpu = 2;
+export const defaultProfileMemory = 2;
+export const defaultProfileDisk = 100;
+export const maximumProfileDisk = 1_048_576;
+
+export interface ColimaCreateResources {
+  cpu: number;
+  memory: number;
+  disk: number;
+}
+
+export interface HostCapacity {
+  hostCpus: number;
+  hostMemory: number;
+}
+
+export function formatProfileMemory(value: number): string | null {
+  if (!Number.isFinite(value) || value < 1) return null;
+  const text = value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+  if (!/^\d+(?:\.\d{1,3})?$/.test(text) || Math.abs(Number(text) - value) > 0.0005) return null;
+  return text;
+}
+
+export function normalizeCreateResources(value: unknown, host: HostCapacity): ColimaCreateResources | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const resources = value as Record<string, unknown>;
+  const keys = Object.keys(resources);
+  if (keys.length !== 3 || keys.some((key) => key !== 'cpu' && key !== 'memory' && key !== 'disk')) return null;
+  const { cpu, memory, disk } = resources;
+  const formattedMemory = typeof memory === 'number' ? formatProfileMemory(memory) : null;
+  if (typeof cpu !== 'number' || !Number.isInteger(cpu) || cpu < 1 || cpu > host.hostCpus ||
+      formattedMemory === null || Number(formattedMemory) > host.hostMemory ||
+      typeof disk !== 'number' || !Number.isSafeInteger(disk) || disk < 1 || disk > maximumProfileDisk) return null;
+  return { cpu, memory: Number(formattedMemory), disk };
+}
+
+export function createResourceFlags(resources: ColimaCreateResources): string[] {
+  const memory = formatProfileMemory(resources.memory);
+  if (!Number.isInteger(resources.cpu) || resources.cpu < 1 || memory === null ||
+      !Number.isSafeInteger(resources.disk) || resources.disk < 1 || resources.disk > maximumProfileDisk) {
+    throw new Error('Invalid create resources');
+  }
+  return [`--cpus=${resources.cpu}`, `--memory=${memory}`, `--disk=${resources.disk}`];
+}

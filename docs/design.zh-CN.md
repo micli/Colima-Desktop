@@ -2,7 +2,7 @@
 
 [English](design.md) | 简体中文
 
-Colima Desktop 是运行在本机的 Colima 图形界面。它通过 Colima CLI 管理虚拟机。
+Colima Desktop 是运行在 macOS、Linux 和 Windows 本机上的 Colima 图形界面。它通过 Colima CLI 管理虚拟机。
 容器资源走运行时端口：Docker 使用所选实例的 Socket，containerd 使用该配置档默认命名空间中的 `colima nerdctl`。不提供远程连接。在 Windows 上，套接字留在 WSL 中；主进程在 WSL 能转发时把它桥接到 `127.0.0.1`，否则桥接到 WSL 虚拟地址，不改变 macOS 和 Linux 使用的 Unix 套接字路径。
 
 ## 进程与数据流

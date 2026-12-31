@@ -5,7 +5,7 @@ English | [简体中文](README.zh-CN.md)
 > [!IMPORTANT]
 > The code in this project was written using GitHub Copilot.
 
-Colima Desktop is an open-source desktop application for macOS and Linux that provides a graphical interface for [Colima](https://github.com/abiosoft/colima).
+Colima Desktop is an open-source desktop application for macOS, Linux, and Windows that provides a graphical interface for [Colima](https://github.com/abiosoft/colima).
 Built with electron-vite, Electron, React, and TypeScript, it manages local Colima instances and the Docker containers, local images, and volumes of the selected instance.
 
 ## Highlights
@@ -25,7 +25,7 @@ Built with electron-vite, Electron, React, and TypeScript, it manages local Coli
 
 ## Quick start
 
-Requires macOS or Linux and Node.js 22.12 or later. Run from source:
+Requires macOS, Linux, or Windows, and Node.js 22.12 or later. Run from source:
 
 ```bash
 git clone --recurse-submodules https://github.com/micli/Colima-Desktop.git
@@ -43,13 +43,14 @@ The first start may download a VM image.
 <summary>Component installation and platform requirements</summary>
 
 Node.js 22.12 or later is required. The sidebar displays the installation status and versions of Colima and Buildx, with an install button when either is missing. Once both are installed, you can install the latest versions from the Updates settings page.
-Installation supports x86-64 and ARM64 on macOS and Linux.
+Installation supports x86-64 and ARM64 on macOS and Linux, and x64 on Windows.
 
-The app checks for Lima and the Docker CLI and checks for QEMU when the default instance requires it.
+On macOS and Linux, the app checks for Lima and the Docker CLI and checks for QEMU when the default instance requires it.
 Missing dependencies are installed through [Homebrew](https://brew.sh/).
 Native virtualization on macOS 13 or later does not require QEMU; older macOS versions, QEMU instances, and cross-architecture VMs still require it.
 If a dependency is missing and Homebrew is not installed, install Homebrew or install the missing dependencies yourself and retry.
 Homebrew installation can require network access, developer tools, and appropriate permissions. The app does not install Homebrew or use sudo.
+On Windows, Colima runs inside WSL. The app installs Linux releases of Lima and Colima in the selected distribution, and apt supplies QEMU and the Docker CLI. Set `COLIMA_WSL_DISTRO` to choose a distribution; otherwise WSL uses its default. The guest Docker socket is bridged to the Windows process.
 
 The app downloads and verifies the latest stable Colima release from the official GitHub releases page and stores it in `bin/colima` under the application user-data directory. It does not overwrite the system installation or change the system `PATH`. Update the managed version from the Updates settings page.
 
@@ -157,7 +158,7 @@ Use **Tag image** on a local row to add a new tag without removing existing tags
 Delete individual image tags after confirmation. Docker may refuse to delete an image still used by a container. Untagged images are deleted by ID.
 Status indicators include running and stopped containers. Image size totals count distinct image IDs, so shared layers may be counted more than once and the result does not represent actual disk usage.
 
-Use the account button at the top right to sign in. Docker uses browser device authorization through the local Docker CLI; containerd accepts a Docker ID and personal access token.
+Use the account button at the top right to sign in. On macOS and Linux, Docker uses browser device authorization through the local Docker CLI. Browser login is not available on Windows. Containerd accepts a Docker ID and personal access token.
 For browser login, use a Docker CLI version that supports device authorization. The app opens the browser and returns to the app after authorization.
 An isolated CLI configuration and temporary guest registry credentials leave existing login settings unchanged.
 Credentials stay in application memory and require a new login after quitting.

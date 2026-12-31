@@ -2,7 +2,7 @@
 
 English | [简体中文](design.zh-CN.md)
 
-Colima Desktop is a local graphical interface for Colima. It manages virtual machines through the Colima CLI. Container resources go through a runtime port: Docker uses the selected instance's socket, and containerd uses `colima nerdctl` in that profile's default namespace. Remote connections are not supported. On Windows the socket stays inside WSL; the main process bridges it to `127.0.0.1` when WSL forwards that listener, and otherwise to the WSL virtual address. It does not change the Unix socket path used on macOS and Linux.
+Colima Desktop is a local graphical interface for Colima on macOS, Linux, and Windows. It manages virtual machines through the Colima CLI. Container resources go through a runtime port: Docker uses the selected instance's socket, and containerd uses `colima nerdctl` in that profile's default namespace. Remote connections are not supported. On Windows the socket stays inside WSL; the main process bridges it to `127.0.0.1` when WSL forwards that listener, and otherwise to the WSL virtual address. It does not change the Unix socket path used on macOS and Linux.
 
 ## Processes and data flow
 

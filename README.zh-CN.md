@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > 本项目代码使用 GitHub Copilot 编写。
 
-Colima Desktop 是面向 macOS 和 Linux 的开源桌面应用，为
+Colima Desktop 是面向 macOS、Linux 和 Windows 的开源桌面应用，为
 [Colima](https://github.com/abiosoft/colima) 提供图形界面。
 应用基于 electron-vite、Electron、React 和 TypeScript，可以管理本机 Colima 实例，
 并管理所选实例的 Docker 容器、本地镜像和数据卷。
@@ -27,7 +27,7 @@ Colima Desktop 是面向 macOS 和 Linux 的开源桌面应用，为
 
 ## 快速开始
 
-需要 macOS 或 Linux，以及 Node.js 22.12 或更高版本。从源码运行：
+需要 macOS、Linux 或 Windows，以及 Node.js 22.12 或更高版本。从源码运行：
 
 ```bash
 git clone --recurse-submodules https://github.com/micli/Colima-Desktop.git
@@ -47,14 +47,15 @@ npm start
 需要 Node.js 22.12 或更高版本。
 侧边栏显示 Colima 和 Buildx 的安装状态和版本；任一组件缺失时提供安装按钮。
 两者均已安装时，可以在设置的更新页面安装最新版。
-安装功能支持 macOS 和 Linux 的 x86-64、ARM64。
+安装功能支持 macOS 和 Linux 的 x86-64、ARM64，以及 Windows 的 x64。
 
-应用会检查 Lima 和 Docker CLI，并在默认实例需要 QEMU 时检查 QEMU。
+在 macOS 和 Linux 上，应用会检查 Lima 和 Docker CLI，并在默认实例需要 QEMU 时检查 QEMU。
 缺失的依赖通过 [Homebrew](https://brew.sh/) 安装。
 macOS 13 及以上版本使用原生虚拟化时不需要安装 QEMU；旧版 macOS、
 使用 QEMU 的实例或跨架构虚拟机仍需要 QEMU。
 如果缺少依赖且未安装 Homebrew，请先安装 Homebrew，或自行安装缺失的依赖后重试。
 Homebrew 安装可能需要网络、开发工具和相应权限；应用不会自动安装 Homebrew 或使用 sudo。
+在 Windows 上，Colima 运行在 WSL 中。应用在所选发行版内安装 Linux 版 Lima 和 Colima，并用 apt 安装 QEMU 和 Docker CLI。设置 `COLIMA_WSL_DISTRO` 可选择发行版，否则使用 WSL 的默认发行版。客机里的 Docker 套接字会桥接到 Windows 进程。
 
 应用从官方 GitHub 发布页下载并校验最新的稳定版 Colima，保存到应用用户数据目录的 `bin/colima`，
 不会覆盖系统安装或修改系统 `PATH`。可以在设置的更新页面更新该版本。
@@ -178,7 +179,7 @@ CPU 和内存用量来自 Docker 统计数据，图表只显示应用运行期�
 状态标记包含运行中和已停止的容器。镜像大小按不同镜像 ID 汇总，共享层可能被重复计算，
 不代表实际磁盘占用。
 
-点击右上角账户按钮登录。Docker 使用本机 Docker CLI 的浏览器设备授权；containerd 使用 Docker ID 和个人访问令牌。
+点击右上角账户按钮登录。在 macOS 和 Linux 上，Docker 使用本机 Docker CLI 的浏览器设备授权。Windows 不支持浏览器登录。containerd 使用 Docker ID 和个人访问令牌。
 浏览器登录需要支持设备授权的 Docker CLI；应用会打开浏览器，并在授权完成后返回应用。
 应用使用隔离的 CLI 配置或临时的虚拟机仓库凭据，不修改已有的登录配置；
 凭据仅保存在应用内存中，退出应用后需要重新登录。

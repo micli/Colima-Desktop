@@ -191,7 +191,16 @@ export function createContainerdService(run: Runner, runAuthenticated?: Authenti
   }
 
   async function pull(reference: string, progress?: (detail: ImageTransferProgress) => void, credentials?: RegistryCredentials) {
-    await transfer(['pull', '--', reference], progress, credentials);
+    try {
+      await transfer(['pull', '--', reference], progress, credentials);
+    } catch (error) {
+      if (!reference.startsWith('docker.io/')) throw error;
+      try {
+        await transfer(['pull', '--', reference.replace(/^docker\.io\//, 'registry-1.docker.io/')], progress, credentials);
+      } catch {
+        throw error;
+      }
+    }
   }
 
   async function assertCurrentTag(value: unknown) {

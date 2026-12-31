@@ -39,7 +39,37 @@ test('pulls an authenticated Hub tag through the Docker socket and reports failu
   assert.deepEqual(requests[0]?.auth, credentials);
   await assert.rejects(docker.pullHubImage('alice/private-app', 'bad', credentials, () => {}), /access denied/);
   await assert.rejects(docker.pullHubImage('alice/private-app', '../bad', credentials, () => {}), /Invalid Docker Hub image/);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
+});
+
+test('retries a public Hub pull on the official registry when a mirror returns a multiline error', async (t) => {
+  const directory = fs.mkdtempSync(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-mirror-pull-'));
+  const socketPath = path.join(directory, 'docker.sock');
+  const requests: string[] = [];
+  const mirrorError = '{"status":"Pulling from library/busybox","id":"1.36.1"}\n' +
+    '{"errorDetail":{"message":"error from registry: mirror busy.\\n\\nUse another registry."},"error":"error from registry: mirror busy.\\n\\nUse another registry."}';
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url ?? '', 'http://localhost');
+    const image = url.searchParams.get('fromImage') ?? '';
+    requests.push(image);
+    response.setHeader('Content-Type', 'application/json');
+    response.end(image.startsWith('registry-1.docker.io/')
+      ? '{"status":"Status: Downloaded newer image"}\n'
+      : mirrorError);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, resolve);
+  });
+  t.after(async () => {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const docker = createDockerService(socketPath);
+  const progress: string[] = [];
+  await docker.pullPublicHubImage('busybox', '1.36.1', (detail) => progress.push(detail.status));
+  assert.deepEqual(requests, ['docker.io/busybox', 'registry-1.docker.io/library/busybox']);
+  assert.deepEqual(progress, ['Pulling from library/busybox', 'Status: Downloaded newer image']);
 });
 
 test('adds a tag by image ID without moving another image’s tag and validates the push source', async (t) => {

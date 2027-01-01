@@ -2,13 +2,45 @@
 
 [English](README.md) | 简体中文
 
+## 为什么是 Colima Desktop？
+
+近期 Docker Desktop 频繁修改商业协议。2026 年下半年的核心变化包括但不限于：
+
+* **AI Agent 计入用户。** [2026 年 12 月 9 日的订阅服务协议](https://www.docker.com/legal/docker-subscription-service-agreement/)规定，使用 AI 功能时，User 既包括人，也包括 AI Agent。在 CI 或自动化流程里调用这些功能的代理，会计入授权用量，不是人类座位上的免费附加。沙箱和推理另有按量价目表，不随人类账号无限复用。
+* **政府实体没有免费档。** 现行协议规定，任何政府实体未经付费订阅，不得使用 Docker Desktop 或访问相关服务权益，不论规模。定义涵盖政府直接或间接拥有、控制的机构，以及主要资金来自政府的单位，公立大学和国有科研院所都可能算入。是否属于政府实体，由 Docker 认定。这条排除在 2026 年 5 月的文本里已经写明，12 月的协议继续保留。
+* **产品线重组，沙箱按量计费。** 2026 年 11 月，Docker 以 [Run on Trust](https://www.docker.com/blog/meet-the-new-docker-built-to-run-on-trust/) 调整品牌，[定价页](https://www.docker.com/pricing/)改为按产品线展示。Cloud Sandboxes 按 vCPU 小时计费，公开价从每小时 0.07 美元起；推理按 token 计费。含 MCP 网关的 AI Governance 按组织报价。方案卡片从 Personal / Pro / Team / Business 收成 Free、Teams 和 Custom，Business 卡片改为联系销售。对比表里 Pro 仍为按年计费每位用户每月 9 美元，Team 为 15 美元。
+* **审计与自动续约仍写在协议里。** Docker 可提前至少 10 天通知后检查使用记录。用量超出已购买的授权时，包括超额的桌面使用或 AI 功能调用，可以直接就差额开票。订阅默认按 12 个月自动续约，不续须提前 30 天书面通知 renewals@docker.com。协议是重申这两条，不是把审计改成更频繁。
+
+以上核对于 2027 年 1 月，依据是 Docker 公开文本，不是法律意见。
+
+### 哪些客户、哪些场景要付费
+
+Docker Desktop 只对个人使用、教育、非商业开源，以及员工少于 250 人且年收入低于 1000 万美元的企业免费。以下情形需要付费订阅：
+
+* 较大组织中的职业使用：员工达到或超过 250 人，或年收入达到或超过 1000 万美元。
+* 任何政府实体。定义覆盖政府拥有、控制、依法设立，或主要由政府出资的机构，是否属于政府实体，由 Docker 认定。美国公共部门用户，包括公立教育机构，不能使用免费档。
+* 为雇主、客户、大学或实验室工作，有偿无偿都不例外。个人登录不算豁免。把个人账号拼起来做机构用途，也不算。
+* 每一个获准使用付费功能的人，不只是当天打开应用的那个人。Teams 目前从每位用户每月 15 美元起。经销售、市场或经销商新购的年度 Team 或 Business，最少 25 个座位。
+* 使用 Docker AI 功能的 AI Agent。它算一个 User。
+
+Docker 还可以提前 10 天检查使用记录，并就差额开票。
+
+### 本项目
+
+![Colima Desktop 的容器页：在图形界面里查看和操作本机容器，不经过 Docker Desktop](docs/images/user-manual/05-containers.png)
+
+Colima Desktop 是一款基于 MIT 协议的桌面应用。后端是 MIT 协议的 [Colima](https://github.com/abiosoft/colima)，以及 Apache 2.0 的 Docker CLI 和 containerd。它用图形界面管理镜像和容器，数据卷、构建和终端也在继续补齐。
+
+同时，Colima Desktop 避开了 Docker Desktop 商业许可协议对企业用户的限制。企业要为 Docker Desktop 付费，是因为那份协议管的是 Docker Desktop 这个产品，以及 Docker 的订阅服务，不是因为电脑上跑了容器。原因是：本应用不安装、不启动、也不调用 Docker Desktop。界面上的操作交给 Colima。Colima 用 Lima 启动一台 Linux 虚拟机，在虚拟机里运行 dockerd 或 containerd。选 Docker 时，客机里的 `/var/run/docker.sock` 被转发到本机，例如 `~/.colima/default/docker.sock`；选 containerd 时，通过 `colima nerdctl` 连接客机里的 containerd。主机上的 `docker` 命令只是这个套接字的客户端，所以原来的 Compose 文件和 Dockerfile 还能用。
+
+Docker 自己的文档把开源的 Docker Engine 和 Docker Desktop 分成了两套许可。座位费、政府实体必须付费、AI Agent 计入用户、沙箱和推理按量计费，都挂在 Docker Desktop 和 Docker 的托管服务上。打开 Colima 转发出来的本地套接字，不会让这些条款生效。
+
+这不是从 Docker Desktop 的安装包里拆出引擎继续用。那样做仍然受 Desktop 的条款约束。已经签下的 Docker 订单也不会因此取消。Docker Hub 的拉取限制、Build Cloud、Scout 和 Cloud Sandboxes 仍然按 Docker 的规则计费。
+
+Colima Desktop 与 Docker 没有附属、认可或赞助关系。Docker、Docker Desktop 和 Docker Hub 是 Docker, Inc. 的商标。
+
 > [!IMPORTANT]
 > 本项目代码使用 GitHub Copilot 编写。
-
-Colima Desktop 是面向 macOS、Linux 和 Windows 的开源桌面应用，为
-[Colima](https://github.com/abiosoft/colima) 提供图形界面。
-应用基于 electron-vite、Electron、React 和 TypeScript，可以管理本机 Colima 实例，
-并管理所选实例的 Docker 容器、本地镜像和数据卷。
 
 ## 功能概览
 

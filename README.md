@@ -2,11 +2,45 @@
 
 English | [简体中文](README.zh-CN.md)
 
+## Why Colima Desktop?
+
+Docker Desktop has revised its commercial agreement repeatedly. Core changes in the second half of 2026 include, but are not limited to:
+
+* **AI Agents count as users.** The [Subscription Service Agreement](https://www.docker.com/legal/docker-subscription-service-agreement/) of December 9, 2026 says that, for AI Features, a User is a human or an AI Agent. An agent calling those features from CI or another automated workflow counts toward the entitlement. It is not a free extra on a human seat. Sandboxes and inference have their own usage rates, and do not come along for free on a human login.
+* **Government entities have no free tier.** The current agreement says no government entity may use Docker Desktop or the related service entitlements without a paid subscription, whatever its size. The definition covers bodies the government owns or controls, directly or indirectly, and bodies principally funded by government. A public university or a state research institute can fall inside it. Docker decides who counts. This exclusion was already in the May 2026 text; the December agreement keeps it.
+* **The product line was rebuilt, and sandboxes are metered.** In November 2026 Docker launched the [Run on Trust](https://www.docker.com/blog/meet-the-new-docker-built-to-run-on-trust/) brand and rebuilt the [pricing page](https://www.docker.com/pricing/) around product lines. Cloud Sandboxes are billed by vCPU-hour, from $0.07 an hour. Inference is billed by token. AI Governance, including the MCP gateway, is priced per organization. The plan cards went from Personal, Pro, Team, and Business to Free, Teams, and Custom. The Business card is now contact sales. In the comparison table, Pro is still $9 per user per month on annual billing, and Team is $15.
+* **Audit and auto-renewal remain in the agreement.** Docker may inspect usage records on at least 10 days' notice. Use beyond what was purchased, including extra Desktop use or AI Feature calls, can be invoiced. A subscription renews for 12 months unless you email renewals@docker.com at least 30 days ahead. The December text restates these terms. It does not make audits more frequent.
+
+Checked in January 2027 against Docker's published terms. This is not legal advice.
+
+### Who has to pay
+
+Docker Desktop is free only for personal use, education, non-commercial open source, and a business with fewer than 250 employees and less than US $10 million in annual revenue. A paid subscription is required for:
+
+* Professional use in a larger organization: 250 or more employees, or US $10 million or more in annual revenue.
+* Any government entity. The definition covers bodies owned, controlled, created by law, or principally funded by government, and Docker decides who counts. US public-sector users, including public education, are not entitled to the free tier.
+* Work for an employer, client, university, or research lab, paid or unpaid. A personal login does not cover it. Pooling personal accounts for institutional work does not either.
+* Every person authorized to use a paid feature, not only whoever opened the app that day. Teams currently start at $15 per user per month. New annual Team or Business purchases through sales, a marketplace, or a reseller have a 25-seat minimum.
+* An AI Agent that uses Docker AI Features. It counts as a User.
+
+Docker may inspect usage records on 10 days' notice and invoice the shortfall.
+
+### This project
+
+![Colima Desktop containers page: inspect and operate local containers from the graphical interface, without Docker Desktop](docs/images/user-manual/05-containers.png)
+
+Colima Desktop is an MIT-licensed desktop app. Its backend is MIT-licensed [Colima](https://github.com/abiosoft/colima), plus the Apache 2.0 Docker CLI and containerd. The graphical interface manages images and containers. Volumes, builds, and terminals are being filled in as well.
+
+It also stays outside the Docker Desktop commercial subscription that organizations have to buy. That agreement covers the Docker Desktop product and Docker's subscription services, not the mere fact that a computer runs containers. The reason is simple: this app does not install, start, or call Docker Desktop. The window hands work to Colima. Colima uses Lima to start a Linux VM and runs dockerd or containerd inside it. With the Docker runtime, the guest socket `/var/run/docker.sock` is forwarded to the host, for example `~/.colima/default/docker.sock`. With containerd, `colima nerdctl` talks to containerd in the guest. The host `docker` command is only a client of that socket, so existing Compose files and Dockerfiles still work.
+
+Docker's own documentation puts open-source Docker Engine and Docker Desktop under different licenses. Per-seat fees, the government-entity rule, counting an AI Agent as a user, and metered sandboxes and inference attach to Docker Desktop and to Docker's hosted services. Opening the local socket Colima forwards does not make those terms apply.
+
+This is not pulling the engine out of a Docker Desktop install and keeping it. That would still follow the Desktop terms. An order already signed with Docker is not cancelled by switching. Docker Hub pull limits, Build Cloud, Scout, and Cloud Sandboxes are still billed under Docker's own rules.
+
+Colima Desktop is not affiliated with, endorsed by, or sponsored by Docker. Docker, Docker Desktop, and Docker Hub are trademarks of Docker, Inc.
+
 > [!IMPORTANT]
 > The code in this project was written using GitHub Copilot.
-
-Colima Desktop is an open-source desktop application for macOS, Linux, and Windows that provides a graphical interface for [Colima](https://github.com/abiosoft/colima).
-Built with electron-vite, Electron, React, and TypeScript, it manages local Colima instances and the Docker containers, local images, and volumes of the selected instance.
 
 ## Highlights
 

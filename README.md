@@ -193,10 +193,10 @@ Use **Tag image** on a local row to add a new tag without removing existing tags
 Delete individual image tags after confirmation. Docker may refuse to delete an image still used by a container. Untagged images are deleted by ID.
 Status indicators include running and stopped containers. Image size totals count distinct image IDs, so shared layers may be counted more than once and the result does not represent actual disk usage.
 
-Use the account button at the top right to sign in. On macOS and Linux, Docker uses browser device authorization through the local Docker CLI. Browser login is not available on Windows. Containerd accepts a Docker ID and personal access token.
-For browser login, use a Docker CLI version that supports device authorization. The app opens the browser and returns to the app after authorization.
-An isolated CLI configuration and temporary guest registry credentials leave existing login settings unchanged.
-Credentials stay in application memory and require a new login after quitting.
+Use the account button at the top right to sign in. The app opens Docker's device confirmation page and shows a one-time code. This works on macOS, Linux, and Windows for both Docker and containerd, and does not use the Docker CLI. A Docker ID and personal access token can be used instead if browser sign-in cannot start.
+The app opens the browser and returns to the app after authorization.
+Sign-in does not change the local Docker CLI configuration. containerd pulls still use temporary guest registry credentials and do not change the VM's registry configuration.
+The sign-in is encrypted in the system credential store and restored when the app starts. Signing out removes the saved sign-in.
 Docker may automatically create an access token for browser login. Signing out in the app does not revoke it; manage or delete it on the Docker account's personal access token page.
 
 My Hub lists public repositories in that Docker ID's namespace and private repositories the account can access, with search and pagination for repositories and tags.
@@ -303,7 +303,6 @@ The following structure excludes dependencies, build output, and files inside th
 │   │       ├── colimaService.ts
 │   │       ├── containerLogService.ts
 │   │       ├── dockerService.ts
-│   │       ├── hubCredentialHelper.cjs
 │   │       ├── hubLoginService.ts
 │   │       ├── hubService.ts
 │   │       ├── settingsService.ts

@@ -76,9 +76,8 @@ Docker 可能拒绝删除仍被容器使用的镜像。
 推送至 Docker Hub 时优先使用应用内已登录的账号，其他推送沿用本机 Docker CLI 的凭据。
 私有仓库如需登录，请先运行 `docker login registry.example.com`。
 通过账户按钮登录 Docker Hub 后，可以在“我的 Hub”中浏览仓库和标签、拉取镜像。未登录时按钮是通用用户图标；登录后显示账号首字母和已登录标记。
-在 macOS 和 Linux 上，Docker 使用 Docker CLI 的浏览器授权。Windows 不支持浏览器登录。containerd 使用 Docker ID 和个人访问令牌，不需要 Docker CLI。
-登录凭据保存在应用内存中，退出应用后需要重新登录。
-应用内登出不会撤销 Docker 账户可能创建的访问令牌。
+登录会打开 Docker 的设备确认页面，并在应用中显示一次性确认码。macOS、Linux 和 Windows 上的 Docker 与 containerd 都使用同一流程，不依赖 Docker CLI。若浏览器登录无法开始，可以改用 Docker ID 和个人访问令牌。
+登录信息加密保存在系统凭据存储中，下次启动时自动恢复，不会写入应用设置。应用内登出会删除这份本地副本，但不会撤销 Docker 账户可能创建的访问令牌。
 
 ## 数据卷、构建和终端
 

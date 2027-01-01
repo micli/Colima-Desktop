@@ -6,12 +6,11 @@ import { BridgeError, localizedError, unwrap } from './uiUtils';
 
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
 
-export function HubAccount({ t, bridge, account, accountError, useToken, onAccount, onClose }: {
+export function HubAccount({ t, bridge, account, accountError, onAccount, onClose }: {
   t: Translate;
   bridge: DesktopBridge | undefined;
   account: string | null;
   accountError: LocalizedMessage | null;
-  useToken: boolean;
   onAccount(account: string | null): void;
   onClose(): void;
 }) {
@@ -23,6 +22,7 @@ export function HubAccount({ t, bridge, account, accountError, useToken, onAccou
   const [error, setError] = useState<LocalizedMessage | null>(accountError);
   const [username, setUsername] = useState('');
   const [token, setToken] = useState('');
+  const [useToken, setUseToken] = useState(false);
 
   useEffect(() => {
     const element = dialog.current;
@@ -58,6 +58,25 @@ export function HubAccount({ t, bridge, account, accountError, useToken, onAccou
       }).catch((error: unknown) => console.error('Unable to cancel Docker Hub login:', error));
     };
   }, [bridge]);
+
+  async function showTokenForm() {
+    if (useToken && pendingRef.current) return;
+    setWaiting(false);
+    setCode('');
+    setToken('');
+    setError(null);
+    setUseToken(true);
+    if (!bridge) return;
+    const result = await bridge.cancelHubLogin();
+    if (result.error) console.error('Unable to cancel Docker Hub login:', result.error.key);
+  }
+
+  function showBrowserForm() {
+    if (pendingRef.current) return;
+    setToken('');
+    setError(null);
+    setUseToken(false);
+  }
 
   async function submit(signOut: boolean) {
     if (pendingRef.current) return;
@@ -101,6 +120,10 @@ export function HubAccount({ t, bridge, account, accountError, useToken, onAccou
       </div>
     </> : <form onSubmit={(event) => { event.preventDefault(); void submit(false); }}>
       <p>{t(useToken ? 'hubPatHint' : 'hubLoginHint')}</p>
+      <button type="button" className="text-button hub-login-switch" disabled={pending || (useToken && waiting)}
+        onClick={() => { if (useToken) showBrowserForm(); else void showTokenForm(); }}>
+        {t(useToken ? 'hubUseBrowser' : 'hubUseToken')}
+      </button>
       {useToken ? <>
         <label className="settings-field"><span>Docker ID</span><input autoComplete="username" required value={username}
           disabled={pending} onChange={(event) => setUsername(event.currentTarget.value)} /></label>

@@ -212,10 +212,10 @@ CPU 和内存用量来自 Docker 统计数据，图表只显示应用运行期�
 状态标记包含运行中和已停止的容器。镜像大小按不同镜像 ID 汇总，共享层可能被重复计算，
 不代表实际磁盘占用。
 
-点击右上角账户按钮登录。在 macOS 和 Linux 上，Docker 使用本机 Docker CLI 的浏览器设备授权。Windows 不支持浏览器登录。containerd 使用 Docker ID 和个人访问令牌。
-浏览器登录需要支持设备授权的 Docker CLI；应用会打开浏览器，并在授权完成后返回应用。
-应用使用隔离的 CLI 配置或临时的虚拟机仓库凭据，不修改已有的登录配置；
-凭据仅保存在应用内存中，退出应用后需要重新登录。
+点击右上角账户按钮登录。应用会打开 Docker 的设备确认页面并显示一次性确认码。macOS、Linux 和 Windows 上的 Docker 与 containerd 都使用同一流程，不依赖 Docker CLI。若浏览器登录无法开始，可以改用 Docker ID 和个人访问令牌。
+应用会打开浏览器，并在授权完成后返回应用。
+登录不会修改本机 Docker CLI 配置。containerd 拉取仍使用临时的虚拟机仓库凭据，不修改已有仓库配置。
+登录信息加密保存在系统凭据存储中，下次启动时自动恢复。应用内退出登录会删除这份本地副本。
 Docker 可能为浏览器登录自动创建访问令牌。应用内退出登录不会撤销该令牌，
 可以在 Docker 账户的个人访问令牌页面管理或删除。
 
@@ -324,7 +324,6 @@ Docker 通过所选实例的 Docker Socket 执行容器内的 `/bin/sh`；contai
 │   │       ├── colimaService.ts
 │   │       ├── containerLogService.ts
 │   │       ├── dockerService.ts
-│   │       ├── hubCredentialHelper.cjs
 │   │       ├── hubLoginService.ts
 │   │       ├── hubService.ts
 │   │       ├── settingsService.ts

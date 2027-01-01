@@ -1,231 +1,288 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
-// Docker Hub browser login. A temporary CLI config and an in-memory credential
-// helper keep this sign-in from writing the user's existing Docker config.
-// Cancelling or signing out invalidates the in-flight exchange.
-import { randomBytes } from 'node:crypto';
-import { promises as fs } from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
-import { spawn } from 'node-pty';
-import type { IPty } from 'node-pty';
-import { commandEnvironment } from './colimaService';
-import { defaultDockerSocket } from './dockerService';
+// Docker Hub browser sign-in. The main process runs Docker's public device-code
+// flow itself, then exchanges the access token for a registry token and hands
+// that to the existing Hub session. It does not start the Docker CLI, register
+// a custom protocol, or write the user's Docker configuration. The exchange is
+// HTTPS only, so Windows does not need a PTY, a credential helper, or WSL.
+import { validHubRepository } from '../../containerCreation';
 
-type Credential = { username: string; secret: string };
 type Event = { type: 'code'; code: string } | { type: 'complete'; account: string } | { type: 'error'; detail: string };
 
-const credentialKeys = new Set([
-  'https://index.docker.io/v1',
-  'https://index.docker.io/v1/',
-  'https://index.docker.io/v1/access-token',
-  'https://index.docker.io/v1/refresh-token'
-]);
-
 interface Options {
-  helperPath: string;
   login(username: string, secret: string): Promise<string>;
   logout(): void;
   openBrowser(url: string): Promise<void>;
-  dockerExecutable?: string;
-  environment?: NodeJS.ProcessEnv;
-  executable?: string;
+  request?: (url: string, init?: RequestInit) => Promise<Response>;
+  now?: () => number;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+interface DeviceState {
+  deviceCode: string;
+  userCode: string;
+  expiresIn: number;
+  interval: number;
 }
 
 interface Run {
   owner: number;
   cancelled: boolean;
-  pty?: IPty;
+  abort: AbortController;
 }
+
+// Public device-code client published by docker/cli. It is not a secret and it
+// is not Docker Desktop's private Auth0 application.
+const deviceClientId = 'L4v0dmlNBpYUjGGab0C2JtgTgXr1Qz4d';
+const tenant = 'https://login.docker.com';
+const audience = 'https://hub.docker.com';
+const maxBody = 65_536;
+const requestTimeout = 30_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
+function activationUrl(code: string): string {
+  const url = new URL('https://login.docker.com/activate');
+  url.searchParams.set('user_code', code);
+  return url.href;
+}
+
+function validDeviceCode(value: string): boolean {
+  return value.length >= 16 && value.length <= 1024 && !/[\s\u0000-\u001f\u007f]/.test(value);
+}
+
+function validAccessToken(value: string): boolean {
+  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value) && value.length <= 16384;
+}
+
+function validPat(value: string): boolean {
+  return value.length > 0 && value.length <= 4096 && !/[\r\n]/.test(value);
+}
+
+function redact(error: unknown, secrets: string[]): string {
+  let text = error instanceof Error && error.message ? error.message : 'Docker Hub login failed';
+  for (const secret of secrets) {
+    if (secret.length >= 8) text = text.replaceAll(secret, '[redacted]');
+  }
+  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+}
+
+function parseDevice(value: unknown): DeviceState {
+  if (!isRecord(value) || typeof value.user_code !== 'string' || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(value.user_code) ||
+      typeof value.device_code !== 'string' || !validDeviceCode(value.device_code) || value.device_code === value.user_code ||
+      typeof value.expires_in !== 'number' || !Number.isSafeInteger(value.expires_in) || value.expires_in < 1 ||
+      typeof value.interval !== 'number' || !Number.isSafeInteger(value.interval) || value.interval < 1) {
+    throw new Error('Docker Hub could not start browser sign-in');
+  }
+  return {
+    deviceCode: value.device_code,
+    userCode: value.user_code,
+    expiresIn: Math.min(value.expires_in, 1800),
+    interval: Math.min(value.interval, 60)
+  };
+}
+
+function usernameFromAccessToken(token: string, now: number): string {
+  const parts = token.split('.');
+  if (!validAccessToken(token) || parts.length !== 3) throw new Error('Invalid Docker Hub access token');
+  let header: unknown;
+  let payload: unknown;
+  try {
+    header = JSON.parse(Buffer.from(parts[0] ?? '', 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(parts[1] ?? '', 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Invalid Docker Hub access token');
+  }
+  const claim = isRecord(payload) ? payload['https://hub.docker.com'] : null;
+  const username = isRecord(claim) ? claim.username : null;
+  const audienceClaim = isRecord(payload) ? payload.aud : null;
+  const audienceMatches = audienceClaim === audience || (Array.isArray(audienceClaim) && audienceClaim.includes(audience));
+  if (!isRecord(header) || header.alg !== 'RS256' || !isRecord(payload) || payload.iss !== 'https://login.docker.com/' ||
+      !audienceMatches || typeof payload.exp !== 'number' || !Number.isSafeInteger(payload.exp) ||
+      payload.exp * 1000 + 60_000 < now || typeof username !== 'string' || username.includes('/') ||
+      !validHubRepository(username)) {
+    throw new Error('Invalid Docker Hub access token');
+  }
+  return username;
+}
+
 export function createHubLoginService(options: Options) {
+  const request = options.request ?? fetch;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
   let active: Run | null = null;
 
   function cancel(owner: number) {
     if (!active || active.owner !== owner) return;
-    active.cancelled = true;
+    const run = active;
+    run.cancelled = true;
+    run.abort.abort();
+    if (active === run) active = null;
+    options.logout();
+  }
+
+  async function send(run: Run, url: string, init: RequestInit): Promise<Response> {
+    const timeout = AbortSignal.timeout(requestTimeout);
     try {
-      active.pty?.kill();
+      return await request(url, {
+        ...init,
+        signal: AbortSignal.any([run.abort.signal, timeout]),
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer'
+      });
+    } catch {
+      if (run.abort.signal.aborted) throw Object.assign(new Error('Docker Hub login canceled'), { name: 'AbortError' });
+      if (timeout.aborted) throw new Error('Docker Hub login request timed out');
+      throw new Error('Docker Hub login request failed');
+    }
+  }
+
+  async function readJson(response: Response): Promise<unknown> {
+    if (!response.body) throw new Error('Invalid Docker Hub login response');
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBody) {
+          await reader.cancel();
+          throw new Error('Docker Hub login response is too large');
+        }
+        chunks.push(value);
+      }
     } finally {
-      options.logout();
+      reader.releaseLock();
+    }
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Docker Hub login response is too large') throw error;
+      throw new Error('Invalid Docker Hub login response');
+    }
+  }
+
+  async function requestDeviceCode(run: Run): Promise<DeviceState> {
+    const response = await send(run, `${tenant}/oauth/device/code`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: deviceClientId, audience, scope: 'openid offline_access' }).toString()
+    });
+    if (response.status !== 200) throw new Error('Docker Hub could not start browser sign-in');
+    return parseDevice(await readJson(response));
+  }
+
+  async function pollOnce(run: Run, deviceCode: string): Promise<{ type: 'pending' | 'slow' } | { type: 'token'; accessToken: string }> {
+    const response = await send(run, `${tenant}/oauth/token`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: deviceClientId,
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+        device_code: deviceCode
+      }).toString()
+    });
+    const data = await readJson(response);
+    if (!isRecord(data)) throw new Error('Invalid Docker Hub login response');
+    if (typeof data.error === 'string' && data.error) {
+      if (data.error === 'authorization_pending') return { type: 'pending' };
+      if (data.error === 'slow_down') return { type: 'slow' };
+      if (data.error === 'access_denied') throw new Error('Docker Hub sign-in was denied');
+      if (data.error === 'expired_token') throw new Error('Docker Hub sign-in expired');
+      throw new Error('Docker Hub sign-in failed');
+    }
+    if (response.status !== 200 || typeof data.access_token !== 'string' || !validAccessToken(data.access_token)) {
+      throw new Error('Invalid Docker Hub access token');
+    }
+    return { type: 'token', accessToken: data.access_token };
+  }
+
+  async function pollForAccessToken(run: Run, state: DeviceState): Promise<string> {
+    const deadline = now() + state.expiresIn * 1000;
+    let interval = state.interval;
+    while (now() < deadline) {
+      await sleep(interval * 1000, run.abort.signal);
+      if (run.cancelled || run.abort.signal.aborted) throw Object.assign(new Error('Docker Hub login canceled'), { name: 'AbortError' });
+      const outcome = await pollOnce(run, state.deviceCode);
+      if (outcome.type === 'token') return outcome.accessToken;
+      if (outcome.type === 'slow') interval = Math.min(interval + 5, 60);
+    }
+    throw new Error('Docker Hub login timed out');
+  }
+
+  async function exchangeAccessToken(run: Run, accessToken: string): Promise<string> {
+    const response = await send(run, `${audience}/v2/access-tokens/desktop-generate`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }
+    });
+    if (response.status !== 201) throw new Error('Docker Hub did not issue an access token');
+    const data = await readJson(response);
+    if (!isRecord(data) || !isRecord(data.data) || typeof data.data.token !== 'string' || !validPat(data.data.token)) {
+      throw new Error('Docker Hub did not issue an access token');
+    }
+    return data.data.token;
+  }
+
+  async function finish(run: Run, state: DeviceState, emit: (event: Event) => void) {
+    const secrets = [state.deviceCode];
+    try {
+      const accessToken = await pollForAccessToken(run, state);
+      if (run.cancelled) return;
+      secrets.push(accessToken);
+      const username = usernameFromAccessToken(accessToken, now());
+      const pat = await exchangeAccessToken(run, accessToken);
+      if (run.cancelled) return;
+      secrets.push(pat);
+      const account = await options.login(username, pat);
+      if (run.cancelled) return;
+      emit({ type: 'complete', account });
+    } catch (error) {
+      if (!run.cancelled && !run.abort.signal.aborted) emit({ type: 'error', detail: redact(error, secrets) });
+    } finally {
+      if (active === run) active = null;
     }
   }
 
   async function start(owner: number, emit: (event: Event) => void): Promise<void> {
     if (active) throw new Error('Docker Hub login is already in progress');
-    if (process.platform === 'win32') throw new Error('Browser login requires macOS or Linux');
-    const run: Run = { owner, cancelled: false };
+    const run: Run = { owner, cancelled: false, abort: new AbortController() };
     active = run;
-    let directory = '';
-    let server: net.Server | undefined;
-    const sockets = new Set<net.Socket>();
-    const credentials = new Map<string, Credential>();
-    let timer: NodeJS.Timeout | undefined;
-    let failure = '';
-    let finished = false;
-
-    async function cleanup() {
-      if (timer) clearTimeout(timer);
-      for (const socket of sockets) socket.destroy();
-      if (server?.listening) await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
-      if (directory) {
-        await fs.rm(path.join(directory, 'docker-credential-colimadesktop'), { force: true });
-        await fs.rm(path.join(directory, 'config.json'), { force: true });
-        await fs.rm(path.join(directory, 'credentials.sock'), { force: true });
-        for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
-          if (entry.isFile() && /^config\.json\d+$/.test(entry.name)) await fs.unlink(path.join(directory, entry.name));
-        }
-        await fs.rmdir(directory);
-      }
-    }
-
-    async function finish(exitCode: number) {
-      if (finished) return;
-      finished = true;
-      const credential = credentials.get('https://index.docker.io/v1/') ?? credentials.get('https://index.docker.io/v1');
-      credentials.clear();
+    let handedOff = false;
+    try {
+      const state = await requestDeviceCode(run);
+      if (run.cancelled) return;
+      emit({ type: 'code', code: state.userCode });
       try {
-        await cleanup();
-      } catch (error) {
-        if (!run.cancelled) emit({ type: 'error', detail: error instanceof Error ? error.message : 'Docker Hub login cleanup failed' });
-        else console.error('Unable to clean up Docker Hub login:', error);
-        if (active === run) active = null;
+        await options.openBrowser(activationUrl(state.userCode));
+      } catch {
+        if (!run.cancelled) emit({ type: 'error', detail: 'Unable to open the browser' });
         return;
       }
-      try {
-        if (run.cancelled) return;
-        if (failure) throw new Error(failure);
-        if (exitCode !== 0 || !credential) throw new Error('Docker CLI browser login failed or returned no credentials');
-        const account = await options.login(credential.username, credential.secret);
-        if (run.cancelled) { options.logout(); return; }
-        emit({ type: 'complete', account });
-      } catch (error) {
-        if (!run.cancelled) emit({ type: 'error', detail: error instanceof Error ? error.message : 'Docker Hub login failed' });
-      } finally {
-        if (active === run) active = null;
-      }
-    }
-
-    try {
-      directory = await fs.mkdtemp(path.join(process.platform === 'darwin' ? '/tmp' : os.tmpdir(), 'cd-hub-'));
-      const socketPath = path.join(directory, 'credentials.sock');
-      const nonce = randomBytes(32).toString('hex');
-      server = net.createServer({ allowHalfOpen: true }, (socket) => {
-        sockets.add(socket);
-        socket.setTimeout(5000, () => socket.destroy());
-        let body = '';
-        socket.setEncoding('utf8');
-        socket.on('data', (chunk: string) => {
-          body += chunk;
-          if (body.length > 65536) socket.destroy();
-        });
-        socket.on('end', () => {
-          let response: { ok: boolean; output?: string } = { ok: false };
-          try {
-            const request: unknown = JSON.parse(body);
-            if (!isRecord(request) || request.nonce !== nonce || typeof request.action !== 'string' || typeof request.input !== 'string') throw new Error('Invalid request');
-            if (request.action === 'store') {
-              const entry: unknown = JSON.parse(request.input);
-              if (!isRecord(entry) || typeof entry.ServerURL !== 'string' ||
-                  !credentialKeys.has(entry.ServerURL) ||
-                  typeof entry.Username !== 'string' || !entry.Username || entry.Username.length > 255 ||
-                  typeof entry.Secret !== 'string' || !entry.Secret || entry.Secret.length > 16384) throw new Error('Invalid credential');
-              credentials.set(entry.ServerURL, { username: entry.Username, secret: entry.Secret });
-              response = { ok: true };
-            } else if (request.action === 'get') {
-              const credential = credentials.get(request.input.trim());
-              response = credential
-                ? { ok: true, output: JSON.stringify({ Username: credential.username, Secret: credential.secret }) }
-                : { ok: false, output: 'credentials not found in native keychain' };
-            } else if (request.action === 'erase') {
-              credentials.delete(request.input.trim());
-              response = { ok: true };
-            } else if (request.action === 'list') {
-              response = { ok: true, output: JSON.stringify(Object.fromEntries([...credentials].map(([key, value]) => [key, value.username]))) };
-            }
-          } catch {
-            response = { ok: false, output: 'invalid credential helper request' };
-          }
-          socket.end(JSON.stringify(response));
-        });
-        socket.on('error', (error) => { if (!run.cancelled) console.error('Docker Hub credential helper connection failed:', error.message); });
-        socket.on('close', () => sockets.delete(socket));
-      });
-      await new Promise<void>((resolve, reject) => {
-        server!.once('error', reject);
-        server!.listen(socketPath, () => { server!.removeListener('error', reject); resolve(); });
-      });
-      server.on('error', (error) => {
-        failure = `Docker Hub credential helper failed: ${error.message}`;
-        run.pty?.kill();
-      });
-      await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({ credsStore: 'colimadesktop' }), { mode: 0o600 });
-      await fs.writeFile(path.join(directory, 'docker-credential-colimadesktop'),
-        '#!/bin/sh\nexec "$COLIMA_HUB_EXECUTABLE" "$COLIMA_HUB_HELPER" "$@"\n', { mode: 0o700 });
-      if (run.cancelled) { await finish(1); return; }
-      const env = commandEnvironment(options.environment);
-      delete env.DOCKER_AUTH_CONFIG;
-      delete env.DOCKER_CONTEXT;
-      delete env.DOCKER_HOST;
-      delete env.DOCKER_TLS;
-      delete env.DOCKER_TLS_VERIFY;
-      delete env.DOCKER_CERT_PATH;
-      delete env.DOCKER_CLI_DISABLE_OAUTH_LOGIN;
-      delete env.NODE_OPTIONS;
-      delete env.NODE_PATH;
-      Object.assign(env, {
-        PATH: `${directory}${path.delimiter}${env.PATH ?? ''}`,
-        DOCKER_CONFIG: directory,
-        ELECTRON_RUN_AS_NODE: '1',
-        COLIMA_HUB_EXECUTABLE: options.executable ?? process.execPath,
-        COLIMA_HUB_HELPER: options.helperPath,
-        COLIMA_HUB_SOCKET: socketPath,
-        COLIMA_HUB_NONCE: nonce,
-        TERM: 'xterm-256color'
-      });
-      const pty = spawn(options.dockerExecutable ?? 'docker', ['--host', `unix://${defaultDockerSocket}`, 'login'], {
-        name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(), env
-      });
-      run.pty = pty;
-      let output = '';
-      let codeSent = false;
-      pty.onData((data) => {
-        output = (output + data).slice(-32768);
-        const text = output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
-        if (!codeSent) {
-          const code = text.match(/one-time device confirmation code is:\s*([A-Z0-9]{4}-[A-Z0-9]{4})/i)?.[1];
-          if (code) {
-            codeSent = true;
-            emit({ type: 'code', code });
-            const url = new URL('https://login.docker.com/activate');
-            url.searchParams.set('user_code', code);
-            void options.openBrowser(url.href).catch(() => {
-              failure = 'Unable to open the browser';
-              pty.kill();
-            });
-          } else if (/falling back to command line login|username:/i.test(text)) {
-            failure = 'Docker CLI could not start browser login';
-            pty.kill();
-          }
-        }
-      });
-      pty.onExit(({ exitCode }) => { run.pty = undefined; void finish(exitCode); });
-      timer = setTimeout(() => {
-        failure = 'Docker Hub login timed out';
-        pty.kill();
-      }, 10 * 60_000);
-      if (run.cancelled) pty.kill();
+      if (run.cancelled) return;
+      handedOff = true;
+      void finish(run, state, emit);
     } catch (error) {
-      try {
-        await cleanup();
-      } finally {
-        if (active === run) active = null;
-      }
       if (!run.cancelled) throw error;
+    } finally {
+      if (!handedOff && active === run) active = null;
     }
   }
 

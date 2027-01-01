@@ -10,9 +10,51 @@ const originalFetch = net.fetch.bind(net);
 let busyboxRequests = 0;
 let nginxSecondPageRequests = 0;
 
+function hubAccessToken(username) {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({
+    'https://hub.docker.com': { username },
+    iss: 'https://login.docker.com/',
+    aud: 'https://hub.docker.com',
+    exp: Math.floor(Date.now() / 1000) + 3600
+  })}.${encode('sig')}`;
+}
+
+let deviceAccessToken = '';
+
+function header(init, name) {
+  const headers = init?.headers;
+  if (!headers) return '';
+  if (typeof headers.get === 'function') return headers.get(name) || headers.get(name.toLowerCase()) || '';
+  const value = headers[name] ?? headers[name.toLowerCase()];
+  return typeof value === 'string' ? value : '';
+}
+
 net.fetch = async (input, init) => {
   const url = new URL(typeof input === 'string' ? input : input.url);
+  if (url.origin === 'https://login.docker.com') {
+    const body = new URLSearchParams(typeof init?.body === 'string' ? init.body : '');
+    if (url.pathname === '/oauth/device/code' && body.get('client_id') === 'L4v0dmlNBpYUjGGab0C2JtgTgXr1Qz4d') {
+      return Response.json({
+        device_code: 'device-code-secret-value',
+        user_code: 'TEST-1234',
+        verification_uri_complete: 'https://login.docker.com/activate?user_code=TEST-1234',
+        expires_in: 600,
+        interval: 1
+      });
+    }
+    if (url.pathname === '/oauth/token' && body.get('device_code') === 'device-code-secret-value') {
+      deviceAccessToken = hubAccessToken('alice');
+      return Response.json({ access_token: deviceAccessToken, token_type: 'Bearer', expires_in: 3600 });
+    }
+    return new Response(null, { status: 404 });
+  }
   if (url.origin !== 'https://hub.docker.com') return originalFetch(input, init);
+  if (url.pathname === '/v2/access-tokens/desktop-generate') {
+    return header(init, 'Authorization') === `Bearer ${deviceAccessToken}`
+      ? Response.json({ data: { token: 'fixture-token' } }, { status: 201 })
+      : new Response(null, { status: 401 });
+  }
   if (url.pathname === '/v2/search/repositories/') return Response.json({
     results: url.searchParams.get('query') === 'nginx'
       ? [{ repo_name: 'nginx', short_description: 'Nginx search fixture', is_official: true, star_count: 99 }] : []

@@ -25,6 +25,7 @@ export function registerIpc(deps: {
   installer: { install(progress: (progress: ColimaInstallProgress) => void): Promise<ColimaInstallResult> };
   hub: Parameters<typeof registerHubIpc>[0]['hub'] & Parameters<typeof registerResourceIpc>[0]['hub'];
   hubLogin: Parameters<typeof registerHubIpc>[0]['hubLogin'];
+  hubReady?: () => Promise<void>;
   builds: Parameters<typeof registerBuildIpc>[0]['builds'];
   containerdBuilds: Parameters<typeof registerBuildIpc>[0]['containerdBuilds'];
   preferences: Parameters<typeof registerBuildIpc>[0]['preferences'] & Parameters<typeof registerAppIpc>[0]['preferences'];

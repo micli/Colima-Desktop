@@ -65,10 +65,10 @@ The window denies new windows and navigation; the packaged interface's content s
 The main process validates operation parameters; the relevant terminal, log, and Hub IPC handlers also check the sender.
 These controls do not replace trust decisions about images, containers, and mounted content.
 
-Docker Hub login uses the local Docker CLI's browser authorization flow.
-A temporary CLI configuration and an in-memory credential helper avoid changing the existing Docker login configuration.
-Signing out in the app does not revoke access tokens that may have been created in the Docker account.
-Containerd sign-in uses a personal access token. Registry transfers send credentials over standard input to a temporary in-memory guest configuration instead of changing the VM's registry configuration.
+Docker Hub sign-in uses Docker's device-code flow in the main process. The app opens `https://login.docker.com/activate`, shows the one-time code, and exchanges the access token for a token that Hub and the registry accept. It does not start the Docker CLI, register a custom protocol, or write the user's Docker configuration.
+The same browser sign-in works on macOS, Linux, and Windows, for both Docker and containerd. A Docker ID and personal access token remain available if browser sign-in cannot start.
+The personal access token used for Hub and registry requests is encrypted with the operating system credential store and restored at startup. It is not written to app settings or the Docker CLI configuration. If that store is unavailable, the sign-in stays in memory for the current run. Signing out deletes the saved token. It does not revoke an access token Docker may have created.
+containerd registry transfers send credentials over standard input to a temporary in-memory guest configuration instead of changing the VM's registry configuration.
 
 ## Configuration and state
 

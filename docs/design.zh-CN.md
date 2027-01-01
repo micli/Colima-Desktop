@@ -68,10 +68,10 @@ containerd 构建使用虚拟机内的 BuildKit 和镜像库。应用按实例�
 主进程负责校验操作参数；终端、日志和 Hub 的相关 IPC 还检查发送方。
 这些约束不替代对镜像、容器和挂载内容的信任判断。
 
-Docker Hub 登录使用本机 Docker CLI 的浏览器授权流程，
-通过临时 CLI 配置和内存凭据助手避免修改现有 Docker 登录配置。
-应用内登出不撤销 Docker 账户中可能创建的访问令牌。
-containerd 使用个人访问令牌登录。仓库传输通过标准输入将凭据传给虚拟机内的临时内存配置，不修改已有仓库配置。
+Docker Hub 登录在主进程中使用 Docker 的设备码流程。应用打开 `https://login.docker.com/activate`，显示一次性确认码，再用得到的 access token 换取 Hub 和仓库可接受的访问令牌。它不启动 Docker CLI，不注册自定义协议，也不写入用户的 Docker 配置。
+macOS、Linux 和 Windows 上的 Docker 与 containerd 使用同一浏览器登录。浏览器登录无法开始时，仍可使用 Docker ID 和个人访问令牌。
+用于 Hub 和仓库请求的个人访问令牌用操作系统凭据存储加密保存，并在启动时恢复。它不会写入应用设置或 Docker CLI 配置。凭据存储不可用时，登录只在本次运行的内存中保留。应用内登出会删除保存的令牌，但不撤销 Docker 账户中可能创建的访问令牌。
+containerd 的仓库传输通过标准输入将凭据传给虚拟机内的临时内存配置，不修改已有仓库配置。
 
 ## 配置与状态
 

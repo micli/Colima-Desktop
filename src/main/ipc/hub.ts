@@ -25,6 +25,7 @@ interface HubIpc {
     start(owner: number, onEvent: (event: { type: 'error'; detail: string } | Exclude<HubLoginEvent, { type: 'error' }>) => void): Promise<void>;
     cancel(owner: number): void;
   };
+  hubReady?: () => Promise<void>;
 }
 
 /**
@@ -32,7 +33,7 @@ interface HubIpc {
  * the in-memory session. Pulling still goes through the selected runtime so a
  * containerd profile never receives a Docker socket call.
  */
-export function registerHubIpc({ session, rendererUrl, hub, hubLogin }: HubIpc): void {
+export function registerHubIpc({ session, rendererUrl, hub, hubLogin, hubReady = () => Promise.resolve() }: HubIpc): void {
   const sender = (event: Electron.IpcMainInvokeEvent) => requireAppSender(event, rendererUrl, 'Invalid Docker Hub IPC sender');
   ipcMain.handle(ipcChannels.hubListTags, (_event, repository: unknown, page: unknown) => respond(async () => {
     try {
@@ -43,6 +44,7 @@ export function registerHubIpc({ session, rendererUrl, hub, hubLogin }: HubIpc):
   }));
   ipcMain.handle(ipcChannels.hubAccount, (event) => respond(async () => {
     sender(event);
+    await hubReady();
     return hub.account();
   }));
   ipcMain.handle(ipcChannels.hubLoginStart, (event) => respond(async () => {

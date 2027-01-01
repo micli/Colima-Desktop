@@ -328,11 +328,11 @@ An **AI** page appears only when the selected instance exposes a Colima model ru
 
 Select the person icon in the title bar, or **Sign in to Docker Hub** on **My Hub**.
 
-On macOS and Linux, a Docker instance uses the Docker CLI browser sign-in. Confirm the device in the browser. A one-time code is shown in the dialog while you wait. Browser sign-in is not available on Windows. A containerd instance asks for a Docker ID and a personal access token. The token is not saved in app settings.
+Select **Sign in**. The app opens Docker's device confirmation page and shows a one-time code. Confirm that code in the browser. This works on macOS, Linux, and Windows, for Docker and containerd. It does not use the Docker CLI. If browser sign-in cannot start, choose **Use a personal access token** and enter a Docker ID and token. The token is not written to app settings.
 
 ![Docker Hub sign-in dialog](images/user-manual/20-hub-sign-in.png)
 
-Credentials stay in application memory. Sign in again after quitting. **Sign out** clears the in-app session. It does not revoke an access token Docker may have created. Manage that token in the Docker account.
+The app encrypts the sign-in in the system credential store and restores it the next time it starts. **Sign out** removes that saved sign-in. It does not revoke an access token Docker may have created. Manage that token in the Docker account.
 
 After sign-in, the title-bar button shows the account initial. Pushes to Docker Hub can use that account. **My Hub** can then list repositories and pull tags.
 
@@ -373,7 +373,7 @@ Shorter operational notes are in the [user guide](usage.md). Implementation note
 
 This notice describes what the current version of Colima Desktop does with information on the local machine and on the network. It is the same notice shown in **About Colima Desktop > Privacy notice**, with the operational detail behind each statement.
 
-Language and appearance preferences are stored locally on this computer. Docker Hub credentials are kept only in application memory. They are not written to the app's settings file. Quit the app, and the in-app session is gone; sign in again if you still need it. Signing out in the app does not revoke an access token that Docker may have created during browser sign-in. Colima, Docker or containerd, and the app keep instance configuration, container data, images, volumes, and logs on the local machine. Deleting an instance removes that instance's virtual-machine data. It does not remove files in host directories that were mounted into the VM.
+Language and appearance preferences are stored locally on this computer. Docker Hub sign-in is encrypted in the system credential store and restored when the app starts. It is not written to the app's settings file. Signing out removes the saved sign-in. It does not revoke an access token that Docker may have created during browser sign-in. Colima, Docker or containerd, and the app keep instance configuration, container data, images, volumes, and logs on the local machine. Deleting an instance removes that instance's virtual-machine data. It does not remove files in host directories that were mounted into the VM.
 
 Installing or updating Colima contacts GitHub to download a release. Searching Docker Hub, listing tags, and pulling or pushing images contact Docker Hub or the registry named in the image reference. The search text you type is sent to Docker Hub. Configured registry mirrors, including default third-party mirrors used when an instance has none, receive image requests and can observe network information such as an IP address. Colima may download virtual-machine images and other guest resources from its providers. Those providers can receive the same kind of network information. The app does not install Homebrew and does not ask for a sudo password.
 

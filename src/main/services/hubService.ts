@@ -6,8 +6,14 @@ import type { HubImage, HubRepositoryPage, HubTag, HubTagPage } from '../../type
 const pageSize = 100;
 const maxResponseSize = 8 * 1024 * 1024;
 
+interface HubSessionStore {
+  save(username: string, secret: string): void;
+  clear(): void;
+}
+
 interface HubServiceOptions {
   request?: (url: string, init?: RequestInit) => Promise<Response>;
+  sessions?: HubSessionStore;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -48,7 +54,7 @@ function parseTag(value: unknown): HubTag {
   return { name: value.name, lastUpdated: value.last_updated };
 }
 
-export function createHubService({ request = fetch }: HubServiceOptions = {}) {
+export function createHubService({ request = fetch, sessions }: HubServiceOptions = {}) {
   let session: { username: string; secret: string; accessToken: string } | null = null;
   let revision = 0;
 
@@ -178,12 +184,24 @@ export function createHubService({ request = fetch }: HubServiceOptions = {}) {
       const accessToken = await authenticate(username, secret);
       if (current !== revision) throw new Error('Docker Hub session changed');
       session = { username, secret, accessToken };
+      try {
+        sessions?.save(username, secret);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'unknown error';
+        console.error('Unable to save Docker Hub session:', message.replaceAll(secret, '[redacted]'));
+      }
       return username;
     },
 
-    logout(): void {
+    logout(forget = true): void {
       revision++;
       session = null;
+      if (!forget) return;
+      try {
+        sessions?.clear();
+      } catch (error) {
+        console.error('Unable to forget Docker Hub session:', error instanceof Error ? error.message : 'unknown error');
+      }
     },
 
     credentials(repository: unknown): { username: string; password: string; serveraddress: string } {

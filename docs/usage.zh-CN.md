@@ -2,6 +2,8 @@
 
 [English](usage.md) | 简体中文
 
+带有 macOS 英文界面截图的逐步说明见[用户手册](user-manual.zh-CN.md)。
+
 ## 安装和启动
 
 Colima Desktop 面向 macOS、Linux 和 Windows，需要 Node.js 22.12 或更高版本。

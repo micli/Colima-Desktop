@@ -2,6 +2,8 @@
 
 English | [简体中文](usage.zh-CN.md)
 
+For an illustrated walkthrough of the macOS English interface, see the [user manual](user-manual.md).
+
 ## Installation and startup
 
 Colima Desktop targets macOS, Linux, and Windows and requires Node.js 22.12 or later.

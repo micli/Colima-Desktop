@@ -21,6 +21,7 @@ Colima Desktop 是面向 macOS、Linux 和 Windows 的开源桌面应用，为
 
 ## 文档
 
+* [用户手册](docs/user-manual.zh-CN.md)
 * [使用指南](docs/usage.zh-CN.md)
 * [架构与设计](docs/design.zh-CN.md)
 * [构建和打包指南](docs/packaging.zh-CN.md)

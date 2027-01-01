@@ -19,6 +19,7 @@ Built with electron-vite, Electron, React, and TypeScript, it manages local Coli
 
 ## Documentation
 
+* [User manual](docs/user-manual.md)
 * [User guide](docs/usage.md)
 * [Architecture and design](docs/design.md)
 * [Build and packaging guide](docs/packaging.md)

@@ -5,6 +5,7 @@ import { ColimaError } from '../services/colimaService';
 import { translate } from '../../i18n';
 import type { Locale } from '../../i18n';
 import type { ColimaGuide } from '../../types';
+import { isUserManualLanguage, userManualUrls } from '../../userManuals';
 import { respond } from './result';
 import { requireAppSender } from './sender';
 
@@ -47,6 +48,10 @@ export function registerAppIpc(deps: AppIpc): void {
   }));
   ipcMain.handle(ipcChannels.openInstallGuide, () => shell.openExternal(installUrl));
   ipcMain.handle(ipcChannels.openProjectRepository, () => shell.openExternal(projectRepositoryUrl));
+  ipcMain.handle(ipcChannels.openUserManual, (_event, language: unknown) => {
+    if (!isUserManualLanguage(language)) throw new Error('Unsupported user manual');
+    return shell.openExternal(userManualUrls[language]);
+  });
   ipcMain.handle(ipcChannels.openColimaGuide, (_event, guide: unknown) => {
     if (guide !== 'profiles' && guide !== 'configuration' && guide !== 'runtimes' && guide !== 'faq') {
       throw new Error('Unsupported Colima guide');

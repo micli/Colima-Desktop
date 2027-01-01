@@ -442,6 +442,7 @@ export interface DesktopBridge {
   onColimaChanged(listener: () => void): () => void;
   openInstallGuide(): Promise<void>;
   openProjectRepository(): Promise<void>;
+  openUserManual(language: 'en' | 'zh-CN'): Promise<void>;
   openColimaGuide(guide: ColimaGuide): Promise<void>;
   openDockerEngineDocs(): Promise<void>;
   startTerminal(id: number, target: TerminalTarget, size: TerminalSize): Promise<ColimaResult<void>>;

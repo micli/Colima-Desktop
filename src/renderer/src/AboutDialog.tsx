@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import logoUrl from '../../assets/icon.png';
 import type { TranslationKey, TranslationParameters } from '../../i18n';
+import { userManualUrls, type UserManualLanguage } from '../../userManuals';
 import { tabListKeys } from './uiUtils';
 
 type Translate = (key: TranslationKey, parameters?: TranslationParameters) => string;
@@ -12,7 +13,17 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number]['id'];
 
-export function AboutDialog({ t, onOpenRepository, onClose }: { t: Translate; onOpenRepository(): void; onClose(): void }) {
+const manuals = [
+  { language: 'en', label: 'aboutManualEnglish' },
+  { language: 'zh-CN', label: 'aboutManualChinese' }
+] as const satisfies readonly { language: UserManualLanguage; label: TranslationKey }[];
+
+export function AboutDialog({ t, onOpenRepository, onOpenUserManual, onClose }: {
+  t: Translate;
+  onOpenRepository(): void;
+  onOpenUserManual(language: UserManualLanguage): void;
+  onClose(): void;
+}) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<Tab>('basic');
 
@@ -54,6 +65,13 @@ export function AboutDialog({ t, onOpenRepository, onClose }: { t: Translate; on
       <p>{t('aboutLicense')}</p>
       <p><a className="about-repository-link" href="https://github.com/micli/Colima-Desktop"
         onClick={(event) => { event.preventDefault(); onOpenRepository(); }}>https://github.com/micli/Colima-Desktop</a></p>
+      <h3>{t('aboutManuals')}</h3>
+      <ul className="about-highlights">
+        {manuals.map(({ language, label }) => <li key={language}>
+          <a className="about-repository-link" href={userManualUrls[language]}
+            onClick={(event) => { event.preventDefault(); onOpenUserManual(language); }}>{t(label)}</a>
+        </li>)}
+      </ul>
       <p>{__ABOUT_INFO__.copyright}</p>
     </section>
     <section className="about-content" id="about-panel-libraries" role="tabpanel" aria-labelledby="about-tab-libraries" tabIndex={0} hidden={tab !== 'libraries'}>

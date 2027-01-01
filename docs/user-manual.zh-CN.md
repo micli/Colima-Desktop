@@ -351,7 +351,7 @@ Docker Hub 元数据请求失败时，检查和构建会依次尝试该实例配
 
 ## 关于
 
-**About Colima Desktop** 位于侧边栏底部、应用程序菜单和托盘中。**Basic information**（基本信息）显示版本、简短说明和项目仓库。**Third-party libraries**（第三方库）列出直接运行依赖、Electron 和 Tailwind CSS。**Privacy notice**（隐私声明）是应用内对本地存储、网络使用、遥测和容器敏感数据的摘要。
+**About Colima Desktop** 位于侧边栏底部、应用程序菜单和托盘中。**Basic information**（基本信息）显示版本、简短说明、项目仓库，以及 GitHub 上的英文和简体中文用户手册链接。**Third-party libraries**（第三方库）列出直接运行依赖、Electron 和 Tailwind CSS。**Privacy notice**（隐私声明）是应用内对本地存储、网络使用、遥测和容器敏感数据的摘要。
 
 ![关于对话框](images/user-manual/36-about.png)
 

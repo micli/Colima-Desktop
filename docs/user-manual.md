@@ -351,7 +351,7 @@ The tray cannot start or stop an instance. Quitting does not stop Colima unless 
 
 ## About
 
-**About Colima Desktop** is at the bottom of the sidebar, in the application menu, and in the tray. **Basic information** shows the version, a short description, and the project repository. **Third-party libraries** lists direct runtime dependencies, Electron, and Tailwind CSS. **Privacy notice** is the in-app summary of local storage, network use, telemetry, and sensitive container data.
+**About Colima Desktop** is at the bottom of the sidebar, in the application menu, and in the tray. **Basic information** shows the version, a short description, the project repository, and links to the English and Simplified Chinese user manuals on GitHub. **Third-party libraries** lists direct runtime dependencies, Electron, and Tailwind CSS. **Privacy notice** is the in-app summary of local storage, network use, telemetry, and sensitive container data.
 
 ![About dialog](images/user-manual/36-about.png)
 

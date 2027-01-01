@@ -1175,6 +1175,12 @@ test('Electron applies Colima settings and preserves language and theme', {
     await waitFor(() => fs.existsSync(externalUrlLog) && fs.readFileSync(externalUrlLog, 'utf8') === url, `${guide} documentation`);
   }
   assert.equal(await window.evaluate<boolean>("window.desktop.openColimaGuide('https://example.com').then(() => false, () => true)"), true);
+  await window.evaluate("window.desktop.openUserManual('en')");
+  await waitFor(() => fs.readFileSync(externalUrlLog, 'utf8') === 'https://github.com/micli/Colima-Desktop/blob/main/docs/user-manual.md', 'English user manual');
+  await window.evaluate("window.desktop.openUserManual('zh-CN')");
+  await waitFor(() => fs.readFileSync(externalUrlLog, 'utf8') === 'https://github.com/micli/Colima-Desktop/blob/main/docs/user-manual.zh-CN.md', 'Chinese user manual');
+  assert.equal(await window.evaluate<boolean>("window.desktop.openUserManual('https://example.com').then(() => false, () => true)"), true);
+  assert.equal(fs.readFileSync(externalUrlLog, 'utf8'), 'https://github.com/micli/Colima-Desktop/blob/main/docs/user-manual.zh-CN.md');
   assert.equal(fs.readFileSync(externalUrlLog, 'utf8'), guides[3][1]);
   fs.writeFileSync(`${externalUrlLog}.fail`, '');
   await window.evaluate("document.querySelector('#guide-profiles').click()");

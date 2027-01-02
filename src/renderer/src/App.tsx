@@ -591,7 +591,7 @@ export function App() {
           </>}
         </div>
       </div>}
-      {aboutOpen && !blocked && <AboutDialog t={t} onOpenRepository={() => void desktop.openProjectRepository()}
+      {aboutOpen && !blocked && <AboutDialog t={t} locale={locale} onOpenRepository={() => void desktop.openProjectRepository()}
         onOpenUserManual={(language) => void desktop.openUserManual(language)} onClose={() => setAboutOpen(false)} />}
       {hubOpen && !blocked && <HubAccount t={t} bridge={window.desktop} account={hubAccount} accountError={hubAccountError}
         onAccount={(account) => { hubAccountRevision.current++; setHubAccount(account); setHubAccountError(null); }} onClose={() => setHubOpen(false)} />}

@@ -678,7 +678,6 @@ export const es: Record<TranslationKey, string> = {
   aboutBasicInfo: 'Información básica',
   aboutVersion: 'Versión {version}',
   aboutLicense: 'Este proyecto está sujeto a la licencia MIT.',
-  aboutManuals: 'Manuales de usuario',
   aboutManualEnglish: 'Manual de usuario en inglés',
   aboutManualChinese: 'Manual de usuario en chino simplificado',
   aboutSummary: 'Colima Desktop es una aplicación de escritorio de código abierto para macOS, Linux y Windows. Administra instancias locales de Colima y los contenedores, imágenes, volúmenes y compilaciones de la instancia seleccionada.',

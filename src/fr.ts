@@ -678,7 +678,6 @@ export const fr: Record<TranslationKey, string> = {
   aboutBasicInfo: 'Informations générales',
   aboutVersion: 'Version {version}',
   aboutLicense: 'Ce projet est distribué sous licence MIT.',
-  aboutManuals: 'Guides d’utilisation',
   aboutManualEnglish: 'Guide d’utilisation en anglais',
   aboutManualChinese: 'Guide d’utilisation en chinois simplifié',
   aboutSummary: 'Colima Desktop est une application de bureau open source pour macOS, Linux et Windows. Elle gère les instances Colima locales, ainsi que les conteneurs, images, volumes et builds de l’instance sélectionnée.',

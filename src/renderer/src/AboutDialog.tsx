@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { useEffect, useRef, useState } from 'react';
 import logoUrl from '../../assets/icon.png';
-import type { TranslationKey, TranslationParameters } from '../../i18n';
+import type { Locale, TranslationKey, TranslationParameters } from '../../i18n';
 import { userManualUrls, type UserManualLanguage } from '../../userManuals';
 import { tabListKeys } from './uiUtils';
 
@@ -13,19 +13,16 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number]['id'];
 
-const manuals = [
-  { language: 'en', label: 'aboutManualEnglish' },
-  { language: 'zh-CN', label: 'aboutManualChinese' }
-] as const satisfies readonly { language: UserManualLanguage; label: TranslationKey }[];
-
-export function AboutDialog({ t, onOpenRepository, onOpenUserManual, onClose }: {
+export function AboutDialog({ t, locale, onOpenRepository, onOpenUserManual, onClose }: {
   t: Translate;
+  locale: Locale;
   onOpenRepository(): void;
   onOpenUserManual(language: UserManualLanguage): void;
   onClose(): void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<Tab>('basic');
+  const manualLanguage: UserManualLanguage = locale === 'zh-CN' ? 'zh-CN' : 'en';
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -65,13 +62,8 @@ export function AboutDialog({ t, onOpenRepository, onOpenUserManual, onClose }: 
       <p>{t('aboutLicense')}</p>
       <p><a className="about-repository-link" href="https://github.com/micli/Colima-Desktop"
         onClick={(event) => { event.preventDefault(); onOpenRepository(); }}>https://github.com/micli/Colima-Desktop</a></p>
-      <h3>{t('aboutManuals')}</h3>
-      <ul className="about-highlights">
-        {manuals.map(({ language, label }) => <li key={language}>
-          <a className="about-repository-link" href={userManualUrls[language]}
-            onClick={(event) => { event.preventDefault(); onOpenUserManual(language); }}>{t(label)}</a>
-        </li>)}
-      </ul>
+      <p><a className="about-repository-link" href={userManualUrls[manualLanguage]}
+        onClick={(event) => { event.preventDefault(); onOpenUserManual(manualLanguage); }}>{t(manualLanguage === 'zh-CN' ? 'aboutManualChinese' : 'aboutManualEnglish')}</a></p>
       <p>{__ABOUT_INFO__.copyright}</p>
     </section>
     <section className="about-content" id="about-panel-libraries" role="tabpanel" aria-labelledby="about-tab-libraries" tabIndex={0} hidden={tab !== 'libraries'}>

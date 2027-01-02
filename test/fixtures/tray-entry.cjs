@@ -75,7 +75,6 @@ void (async () => {
   assert.match(about.text, /用户手册/);
   assert.deepEqual(about.links, [
     'https://github.com/micli/Colima-Desktop',
-    'https://github.com/micli/Colima-Desktop/blob/main/docs/user-manual.md',
     'https://github.com/micli/Colima-Desktop/blob/main/docs/user-manual.zh-CN.md'
   ]);
   const manifest = require(path.join(process.cwd(), 'package.json'));

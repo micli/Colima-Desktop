@@ -18,8 +18,9 @@ function commandAt(args: string[], index: number): string {
 }
 
 test('Windows installation uses WSL instead of Homebrew and installs Linux releases', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-windows-installer-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-windows-installer-'));
+  const directory = path.join(parent, 'bin');
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const calls: string[][] = [];
   const downloads: string[] = [];
   let ready = false;
@@ -88,6 +89,35 @@ test('Windows installation uses WSL instead of Homebrew and installs Linux relea
   assert.ok(calls.some((call) => call[1] === '--install' && call[2] === 'Ubuntu-26.04' && call[3] === '--no-launch'));
   assert.deepEqual(stages, ['checking', 'dependencies', 'colima', 'buildx', 'verifying']);
   assert.equal(fs.existsSync(path.join(directory, 'colima')), false);
+});
+
+test('Windows installation accepts Ubuntu Buildx versions without a v prefix', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-windows-buildx-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const present = new Set(['qemu-system-x86_64', 'qemu-img', 'firmware', 'docker', 'lima', 'limactl']);
+  const run = async (_command: string, args: string[]) => {
+    if (args[0] === '--list') return '* Ubuntu Running 2';
+    const guest = guestCommand(args);
+    const name = guest[0];
+    if (name === 'true' || name === 'install') {
+      if (name === 'install') present.add('colima');
+      return '';
+    }
+    if (name === 'colima') return present.has('colima') ? 'colima version v1.2.3' : missing(name);
+    if (name === 'docker' && guest[1] === 'buildx') return 'github.com/docker/buildx 0.30.1 0.30.1-0ubuntu1';
+    if (name === 'test') return '';
+    if (name && present.has(name)) return 'version';
+    return missing(name ?? 'command');
+  };
+  const result = await createColimaInstaller({
+    directory, platform: 'win32', architecture: 'x64', run, environment: { HOME: directory },
+    download: async (_repository, _assetName, destination) => {
+      fs.writeFileSync(destination, 'colima');
+      return 'v1.2.3';
+    }
+  }).install();
+  assert.equal(result.buildxVersion, 'v0.30.1');
+  assert.equal(result.buildxExisting, true);
 });
 
 test('Windows preparation keeps an existing guest and does not install Docker for containerd', async () => {

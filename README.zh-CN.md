@@ -459,7 +459,7 @@ npm run package:all
 ```
 
 默认 macOS 构建使用临时签名且未经公证。GitHub Actions 上的 Windows 构建未签名，并包含 Visual Studio VC++ 运行库 DLL。
-Windows 在 WSL 中安装 Colima，并把 Docker 套接字桥接到本机回环。macOS 和 Linux 仍直接使用 Unix 套接字。
+Windows 在 Ubuntu WSL 2 发行版中安装 Colima，并把 Docker 套接字桥接到本机回环。首次检测前先启动该发行版；apt、KVM 和首次启动要求见使用指南。macOS 和 Linux 仍直接使用 Unix 套接字。
 执行 `npm run package:windows:ci` 可只在 GitHub Actions 上构建 Windows 应用。
 签名、公证、GitHub Actions 配置和 Linux 桌面入口说明见[构建和打包指南](docs/packaging.zh-CN.md)。
 

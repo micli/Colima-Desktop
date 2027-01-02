@@ -116,6 +116,13 @@ interface ColimaOptions {
   platform?: NodeJS.Platform;
 }
 
+/** A WSL login shell reports a missing guest program this way; wsl.exe itself still exists. */
+export function guestCommandMissing(detail: string, command: string): boolean {
+  const name = command.split(/[\\/]/).pop() ?? command;
+  if (!/^[A-Za-z0-9._+-]+$/.test(name)) return false;
+  return detail.includes(`${name}: command not found`);
+}
+
 export function createColima({ executable = 'colima', managedExecutable, dockerExecutable = 'docker',
   environment = process.env, platform = process.platform }: ColimaOptions = {}) {
   const env = commandEnvironment(environment, platform);
@@ -137,8 +144,10 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
   async function run(args: string[], timeout: number, progress?: (line: string) => void, commandEnv = env, input?: string): Promise<string> {
     let inputResult: Promise<Error | undefined> | undefined;
     let killedForInput = false;
+    let program = executable;
     try {
-      const invocation = hostCommand(platform, await resolveExecutable(), args, commandEnv);
+      program = await resolveExecutable();
+      const invocation = hostCommand(platform, program, args, commandEnv);
       const command = execFileAsync(invocation.file, invocation.args, {
         env: commandEnv,
         encoding: 'utf8',
@@ -196,6 +205,7 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
         typeof error.stderr === 'string' && error.stderr.trim()
         ? error.stderr.trim()
         : errorDetail(error);
+      if (guestCommandMissing(detail, program)) throw new ColimaError('errorMissing');
       throw new ColimaError('errorCommand', { detail });
     }
   }
@@ -231,7 +241,8 @@ export function createColima({ executable = 'colima', managedExecutable, dockerE
         }
         const detail = typeof error === 'object' && error !== null && 'stderr' in error &&
           typeof error.stderr === 'string' && error.stderr.trim() ? error.stderr.trim() : errorDetail(error);
-        if (/(?:['"]buildx['"] is not a docker command|unknown command:\s*(?:docker\s+)?buildx)\b/i.test(detail)) {
+        if (/(?:['"]buildx['"] is not a docker command|unknown command:\s*(?:docker\s+)?buildx)\b/i.test(detail) ||
+            guestCommandMissing(detail, dockerExecutable)) {
           return { status: 'missing' };
         }
         return { status: 'error', error: { key: 'errorBuildxCheck', parameters: { detail } } };

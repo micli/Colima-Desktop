@@ -82,7 +82,7 @@ Colima 设置服务读取所选实例的配置文件，校验修改并保留其�
 安装服务将应用管理的 Colima 和 Buildx 保存到应用用户数据目录，
 不会覆盖系统 Colima 或第三方 Buildx 插件。
 macOS 和 Linux 的系统依赖通过 Homebrew 安装，应用不自动安装 Homebrew，也不使用 sudo。
-Windows 没有原生 Colima 发布包，因此 Windows 安装器使用 WSL：在所选发行版内用 apt 安装 QEMU 和 Docker CLI，并用官方 Linux 归档安装 Lima 和 Colima。
+Windows 没有原生 Colima 发布包，因此 Windows 安装器使用 WSL。它选择 `COLIMA_WSL_DISTRO` 或默认发行版，用 apt 安装 QEMU，并且只在 Docker 运行时安装 Docker CLI 和 Buildx。Lima 和 Colima 来自官方 Linux 归档。客机命令经设置了 `WSL_UTF8=1` 的 `wsl.exe` 执行；客机缺少程序时报告为未安装，发行版冷启动则可能先超时，待其运行后重试。
 组件更新需要用户手动触发。
 
 ## 开发验证

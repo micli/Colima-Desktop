@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import test from 'node:test';
 import { createResourceFlags, normalizeCreateResources } from '../src/colimaProfiles';
-import { ColimaError, bindCommandInput, commandEnvironment, createColima, parseInstances } from '../src/main/services/colimaService';
+import { ColimaError, bindCommandInput, commandEnvironment, createColima, guestCommandMissing, parseInstances } from '../src/main/services/colimaService';
 import { createColimaInstaller } from '../src/main/services/colimaInstaller';
 import { defaultRegistryMirrors } from '../src/registryMirrors';
 import type { TranslationKey } from '../src/i18n';
@@ -42,6 +42,12 @@ test('stops a Colima command when writing its input fails', async () => {
   });
   assert.equal(await bindCommandInput(accepting, 'payload', () => { stopped++; }), undefined);
   assert.equal(stopped, 1);
+});
+
+test('treats a missing WSL guest command as Colima missing, not a generic failure', () => {
+  assert.equal(guestCommandMissing('/bin/bash: line 1: colima: command not found', 'colima'), true);
+  assert.equal(guestCommandMissing('/bin/bash: line 1: docker: command not found', 'docker'), true);
+  assert.equal(guestCommandMissing('nerdctl: command not found', 'colima'), false);
 });
 
 test('parses Colima JSON lines and an empty instance list', () => {

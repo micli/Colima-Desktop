@@ -78,7 +78,7 @@ The application stores language and theme preferences locally; Colima manages in
 
 The installation service stores app-managed Colima and Buildx binaries in the application user-data directory without overwriting system Colima or third-party Buildx plugins.
 On macOS and Linux, system dependencies are installed through Homebrew; the app does not install Homebrew or use sudo.
-On Windows, Colima has no native release, so the Windows installer uses WSL: apt installs QEMU and the Docker CLI inside the selected distribution, and official Linux archives supply Lima and Colima.
+On Windows, Colima has no native release, so the Windows installer uses WSL. It selects `COLIMA_WSL_DISTRO` or the default distribution, installs QEMU with apt, and installs the Docker CLI and Buildx only for the Docker runtime. Official Linux archives supply Lima and Colima. Guest commands run through `wsl.exe` with `WSL_UTF8=1`; a missing guest program is reported as not installed, while a cold distribution may first time out and should be retried after it is running.
 Component updates require a manual action.
 
 ## Development and verification

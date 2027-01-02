@@ -50,6 +50,12 @@ function versionFromOutput(output: string, program: string): string {
   return version;
 }
 
+function buildxVersionFromOutput(output: string): string {
+  const version = output.match(/^(?:github\.com\/docker\/buildx|docker buildx)\s+v?([0-9][A-Za-z0-9.+_-]*)/im)?.[1];
+  if (!version) throw new Error(`Invalid Docker Buildx version output: ${output.slice(0, 300)}`);
+  return `v${version}`;
+}
+
 function requestedDistribution(requested: string | undefined): string | undefined {
   if (!requested) return undefined;
   if (!validWslDistribution(requested)) throw new Error(`Invalid WSL distribution: ${requested}`);
@@ -176,6 +182,7 @@ export function createWindowsInstaller({
       await guest('sh', ['-lc', script], 45 * 60_000, 'root', (detail) => progress({ stage: 'dependencies', detail }));
     }
     if (required.lima) {
+      await fs.mkdir(directory, { recursive: true });
       const archive = path.join(directory, `.lima-${machine}.tar.gz`);
       await fetchRelease('lima-vm/lima', (tag) => `lima-${tag.replace(/^v/, '')}-Linux-${machine}.tar.gz`, archive,
         (current, total) => progress({ stage: 'dependencies', current, total }));
@@ -217,7 +224,7 @@ export function createWindowsInstaller({
       const version = await installColima(progress);
       if (required.buildx || required.docker) progress({ stage: 'buildx' });
       progress({ stage: 'verifying' });
-      const buildxVersion = versionFromOutput(await guest('docker', ['buildx', 'version'], 20_000), 'Docker Buildx');
+      const buildxVersion = buildxVersionFromOutput(await guest('docker', ['buildx', 'version'], 20_000));
       return { version, buildxVersion, buildxExisting: !required.buildx && !required.docker };
     }
   };

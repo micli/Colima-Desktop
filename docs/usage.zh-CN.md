@@ -18,9 +18,11 @@ npm start
 列出的组件缺失时可使用安装按钮，也可在设置的更新页面手动更新。
 应用检查 Lima 和 Docker CLI，必要时也检查 QEMU。macOS 和 Linux 缺少依赖时使用 Homebrew 安装。
 应用不会安装 Homebrew 或使用 sudo。
-Windows 上的 Colima 运行在 WSL 中。安装和随后的 Colima 命令使用默认发行版；若 `COLIMA_WSL_DISTRO` 指定了可安装的发行版，则使用该发行版。客机里的 Docker 套接字会桥接到 Windows 进程。WSL 能转发时使用 `127.0.0.1`，否则使用 WSL 虚拟地址。macOS 和 Linux 仍把 Unix 套接字路径直接交给 Docker。
+Windows 上的 Colima 运行在 WSL 中。安装和随后的 Colima 命令使用默认发行版；若 `COLIMA_WSL_DISTRO` 指定了可安装的发行版，则使用该发行版。安装前请准备一个 Ubuntu WSL 2 发行版，并确保它能访问 apt 和 GitHub。安装器以 root 进入该发行版，用 apt 安装 QEMU；选择 Docker 时还会安装 Docker CLI 和 Buildx，再从官方 Linux 归档安装 Lima 和 Colima。它会停用客机里的 Docker 服务，避免与 Colima 虚拟机争用。containerd 实例不安装 Docker CLI。客机里的 Docker 套接字会桥接到 Windows 进程。WSL 能转发时使用 `127.0.0.1`，否则使用 WSL 虚拟地址。macOS 和 Linux 仍把 Unix 套接字路径直接交给 Docker。
+首次检测前先启动一次 WSL 发行版。冷启动可能超过检测时限；发行版运行后再选择“重新检测”。侧栏显示 Colima 未安装时，使用“安装最新版 Colima”，或直接创建实例。创建实例时只安装该运行时缺少的依赖。首次启动会下载虚拟机镜像，可能需要几分钟。若创建后提示未能切换到新实例，刷新列表再选择它；虚拟机可能已经在运行。
 Linux 还需要可用的虚拟化环境；
 KVM 加速可能需要硬件虚拟化和当前用户对 `/dev/kvm` 的访问权限。
+WSL 同样需要嵌套虚拟化，以便 QEMU 使用 KVM。
 macOS 13 及以上的原生架构 VZ 虚拟机不需要 QEMU，
 QEMU 虚拟机或跨架构虚拟机仍需要它。
 

@@ -2,11 +2,45 @@
 
 English | [简体中文](README.zh-CN.md)
 
+## Why Colima Desktop?
+
+Docker Desktop has revised its commercial agreement repeatedly. Core changes in the second half of 2026 include, but are not limited to:
+
+* **AI Agents count as users.** The [Subscription Service Agreement](https://www.docker.com/legal/docker-subscription-service-agreement/) of December 9, 2026 says that, for AI Features, a User is a human or an AI Agent. An agent calling those features from CI or another automated workflow counts toward the entitlement. It is not a free extra on a human seat. Sandboxes and inference have their own usage rates, and do not come along for free on a human login.
+* **Government entities have no free tier.** The current agreement says no government entity may use Docker Desktop or the related service entitlements without a paid subscription, whatever its size. The definition covers bodies the government owns or controls, directly or indirectly, and bodies principally funded by government. A public university or a state research institute can fall inside it. Docker decides who counts. This exclusion was already in the May 2026 text; the December agreement keeps it.
+* **The product line was rebuilt, and sandboxes are metered.** In November 2026 Docker launched the [Run on Trust](https://www.docker.com/blog/meet-the-new-docker-built-to-run-on-trust/) brand and rebuilt the [pricing page](https://www.docker.com/pricing/) around product lines. Cloud Sandboxes are billed by vCPU-hour, from $0.07 an hour. Inference is billed by token. AI Governance, including the MCP gateway, is priced per organization. The plan cards went from Personal, Pro, Team, and Business to Free, Teams, and Custom. The Business card is now contact sales. In the comparison table, Pro is still $9 per user per month on annual billing, and Team is $15.
+* **Audit and auto-renewal remain in the agreement.** Docker may inspect usage records on at least 10 days' notice. Use beyond what was purchased, including extra Desktop use or AI Feature calls, can be invoiced. A subscription renews for 12 months unless you email renewals@docker.com at least 30 days ahead. The December text restates these terms. It does not make audits more frequent.
+
+Checked in January 2027 against Docker's published terms. This is not legal advice.
+
+### Who has to pay
+
+Docker Desktop is free only for personal use, education, non-commercial open source, and a business with fewer than 250 employees and less than US $10 million in annual revenue. A paid subscription is required for:
+
+* Professional use in a larger organization: 250 or more employees, or US $10 million or more in annual revenue.
+* Any government entity. The definition covers bodies owned, controlled, created by law, or principally funded by government, and Docker decides who counts. US public-sector users, including public education, are not entitled to the free tier.
+* Work for an employer, client, university, or research lab, paid or unpaid. A personal login does not cover it. Pooling personal accounts for institutional work does not either.
+* Every person authorized to use a paid feature, not only whoever opened the app that day. Teams currently start at $15 per user per month. New annual Team or Business purchases through sales, a marketplace, or a reseller have a 25-seat minimum.
+* An AI Agent that uses Docker AI Features. It counts as a User.
+
+Docker may inspect usage records on 10 days' notice and invoice the shortfall.
+
+### This project
+
+![Colima Desktop containers page: inspect and operate local containers from the graphical interface, without Docker Desktop](docs/images/user-manual/05-containers.png)
+
+Colima Desktop is an MIT-licensed desktop app. Its backend is MIT-licensed [Colima](https://github.com/abiosoft/colima), plus the Apache 2.0 Docker CLI and containerd. The graphical interface manages images and containers. Volumes, builds, and terminals are being filled in as well.
+
+It also stays outside the Docker Desktop commercial subscription that organizations have to buy. That agreement covers the Docker Desktop product and Docker's subscription services, not the mere fact that a computer runs containers. The reason is simple: this app does not install, start, or call Docker Desktop. The window hands work to Colima. Colima uses Lima to start a Linux VM and runs dockerd or containerd inside it. With the Docker runtime, the guest socket `/var/run/docker.sock` is forwarded to the host, for example `~/.colima/default/docker.sock`. With containerd, `colima nerdctl` talks to containerd in the guest. The host `docker` command is only a client of that socket, so existing Compose files and Dockerfiles still work.
+
+Docker's own documentation puts open-source Docker Engine and Docker Desktop under different licenses. Per-seat fees, the government-entity rule, counting an AI Agent as a user, and metered sandboxes and inference attach to Docker Desktop and to Docker's hosted services. Opening the local socket Colima forwards does not make those terms apply.
+
+This is not pulling the engine out of a Docker Desktop install and keeping it. That would still follow the Desktop terms. An order already signed with Docker is not cancelled by switching. Docker Hub pull limits, Build Cloud, Scout, and Cloud Sandboxes are still billed under Docker's own rules.
+
+Colima Desktop is not affiliated with, endorsed by, or sponsored by Docker. Docker, Docker Desktop, and Docker Hub are trademarks of Docker, Inc.
+
 > [!IMPORTANT]
 > The code in this project was written using GitHub Copilot.
-
-Colima Desktop is an open-source desktop application for macOS and Linux that provides a graphical interface for [Colima](https://github.com/abiosoft/colima).
-Built with electron-vite, Electron, React, and TypeScript, it manages local Colima instances and the Docker containers, local images, and volumes of the selected instance.
 
 ## Highlights
 
@@ -19,13 +53,14 @@ Built with electron-vite, Electron, React, and TypeScript, it manages local Coli
 
 ## Documentation
 
+* [User manual](docs/user-manual.md)
 * [User guide](docs/usage.md)
 * [Architecture and design](docs/design.md)
 * [Build and packaging guide](docs/packaging.md)
 
 ## Quick start
 
-Requires macOS or Linux and Node.js 22.12 or later. Run from source:
+Requires macOS, Linux, or Windows, and Node.js 22.12 or later. Run from source:
 
 ```bash
 git clone --recurse-submodules https://github.com/micli/Colima-Desktop.git
@@ -43,13 +78,14 @@ The first start may download a VM image.
 <summary>Component installation and platform requirements</summary>
 
 Node.js 22.12 or later is required. The sidebar displays the installation status and versions of Colima and Buildx, with an install button when either is missing. Once both are installed, you can install the latest versions from the Updates settings page.
-Installation supports x86-64 and ARM64 on macOS and Linux.
+Installation supports x86-64 and ARM64 on macOS and Linux, and x64 on Windows.
 
-The app checks for Lima and the Docker CLI and checks for QEMU when the default instance requires it.
+On macOS and Linux, the app checks for Lima and the Docker CLI and checks for QEMU when the default instance requires it.
 Missing dependencies are installed through [Homebrew](https://brew.sh/).
 Native virtualization on macOS 13 or later does not require QEMU; older macOS versions, QEMU instances, and cross-architecture VMs still require it.
 If a dependency is missing and Homebrew is not installed, install Homebrew or install the missing dependencies yourself and retry.
 Homebrew installation can require network access, developer tools, and appropriate permissions. The app does not install Homebrew or use sudo.
+On Windows, Colima runs inside WSL. The app installs Linux releases of Lima and Colima in the selected distribution, and apt supplies QEMU and the Docker CLI. Set `COLIMA_WSL_DISTRO` to choose a distribution; otherwise WSL uses its default. The guest Docker socket is bridged to the Windows process.
 
 The app downloads and verifies the latest stable Colima release from the official GitHub releases page and stores it in `bin/colima` under the application user-data directory. It does not overwrite the system installation or change the system `PATH`. Update the managed version from the Updates settings page.
 
@@ -89,7 +125,7 @@ While creating, deleting, starting, or stopping instances, installing Colima, cr
 The read-only progress log scrolls to the latest output as it arrives. When Docker supplies byte counts, the dialog also shows the current image layer's download progress.
 No overall percentage is shown when overall progress cannot be determined. The interface refreshes and becomes interactive again when the operation finishes.
 
-The menu bar or system tray shows the selected instance status and a stop action, as well as options to open the window, settings, and quit. The selected instance is the one the app is using, not necessarily a profile named default.
+The system tray shows the current instance status, and can open the window, settings, or About, or quit. The current instance is the one the app is using, not necessarily a profile named default. Start and stop instances from the Instances page.
 Open **About Colima Desktop** from the sidebar, application menu, or tray. The window has tabs for basic information (including the GitHub link), third-party libraries, and the privacy notice.
 Status updates approximately every 30 seconds. The title-bar close button hides the window; Open Colima Desktop in the tray shows that same window. Quitting does not stop Colima. Linux desktops need system tray support.
 
@@ -157,10 +193,10 @@ Use **Tag image** on a local row to add a new tag without removing existing tags
 Delete individual image tags after confirmation. Docker may refuse to delete an image still used by a container. Untagged images are deleted by ID.
 Status indicators include running and stopped containers. Image size totals count distinct image IDs, so shared layers may be counted more than once and the result does not represent actual disk usage.
 
-Use the account button at the top right to sign in. Docker uses browser device authorization through the local Docker CLI; containerd accepts a Docker ID and personal access token.
-For browser login, use a Docker CLI version that supports device authorization. The app opens the browser and returns to the app after authorization.
-An isolated CLI configuration and temporary guest registry credentials leave existing login settings unchanged.
-Credentials stay in application memory and require a new login after quitting.
+Use the account button at the top right to sign in. The app opens Docker's device confirmation page and shows a one-time code. This works on macOS, Linux, and Windows for both Docker and containerd, and does not use the Docker CLI. A Docker ID and personal access token can be used instead if browser sign-in cannot start.
+The app opens the browser and returns to the app after authorization.
+Sign-in does not change the local Docker CLI configuration. containerd pulls still use temporary guest registry credentials and do not change the VM's registry configuration.
+The sign-in is encrypted in the system credential store and restored when the app starts. Signing out removes the saved sign-in.
 Docker may automatically create an access token for browser login. Signing out in the app does not revoke it; manage or delete it on the Docker account's personal access token page.
 
 My Hub lists public repositories in that Docker ID's namespace and private repositories the account can access, with search and pagination for repositories and tags.
@@ -267,7 +303,6 @@ The following structure excludes dependencies, build output, and files inside th
 │   │       ├── colimaService.ts
 │   │       ├── containerLogService.ts
 │   │       ├── dockerService.ts
-│   │       ├── hubCredentialHelper.cjs
 │   │       ├── hubLoginService.ts
 │   │       ├── hubService.ts
 │   │       ├── settingsService.ts
@@ -428,7 +463,7 @@ for arm64 and x64, and a Windows x64 package:
 npm run package:all
 ```
 
-The default macOS build uses an ad hoc signature and is not notarized. GitHub Actions Windows builds are unsigned and include the Visual Studio VC++ runtime DLLs.
+Published macOS builds are Developer ID signed and notarized. A build without signing credentials uses an ad hoc signature and is not notarized. GitHub Actions Windows builds are unsigned and include the Visual Studio VC++ runtime DLLs.
 Windows installs Colima inside an Ubuntu WSL 2 distribution and bridges its Docker socket to localhost. Start that distribution before the first detection, and see the user guide for the apt, KVM, and first-start requirements. macOS and Linux still use the Unix socket directly.
 Run `npm run package:windows:ci` to build only the Windows app on GitHub Actions.
 See the [build and packaging guide](docs/packaging.md) for signing, notarization, GitHub Actions setup,

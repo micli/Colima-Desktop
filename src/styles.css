@@ -217,6 +217,9 @@ th:last-child, td:last-child { padding-right: 12px; text-align: right; }
 .hub-pagination { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 16px; color: #7d8a9d; font-size: 12px; }
 .hub-dialog-error { margin: 15px 0 0; }
 .hub-account-dialog { position: fixed; inset: 0; margin: auto; }
+.hub-login-switch { margin: 2px 0 8px; }
+.hub-login-status { user-select: text; }
+.hub-login-status p:last-child { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.04em; }
 .hub-account-dialog::backdrop { background: #10172580; }
 .image-overview { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 25px; color: #7d8a9d; font-size: 11px; }
 .image-overview strong { color: #516077; font-size: 12px; font-weight: 600; }

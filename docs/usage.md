@@ -2,9 +2,11 @@
 
 English | [简体中文](usage.zh-CN.md)
 
+For an illustrated walkthrough of the macOS English interface, see the [user manual](user-manual.md).
+
 ## Installation and startup
 
-Colima Desktop targets macOS and Linux and requires Node.js 22.12 or later.
+Colima Desktop targets macOS, Linux, and Windows and requires Node.js 22.12 or later.
 To run from source:
 
 ```bash
@@ -40,7 +42,7 @@ The selection returns to `default` when the application restarts. Switching inst
 The Containers, Images, Volumes, and Builds pages support Docker and containerd. Containerd operations use the selected instance's `default` namespace; they do not include Kubernetes's `k8s.io` namespace. Both runtimes support logs, metrics, and Docker Hub image search and pulls. Select a container name to view its properties; editing resource limits on containerd requires a nerdctl version that supports the update flags.
 
 Container properties has **Edit container configuration** for the name, network, published ports, mounts, environment, entrypoint, command, and working directory. Applying stops that container and starts it again with the new startup settings under the name you enter. No backup container is kept, and no extra result dialog is shown. Mounted volumes are reused; data that was only in the container writable layer is not kept. CPU and memory can still be updated in place, with an optional restart. Change Compose or Kubernetes containers in their source configuration instead.
-The tray shows the status of the instance the app is currently using, and can stop that instance while it is running. That instance is the selected profile, not necessarily one named default. The title-bar close button hides the window instead of destroying it. Open Colima Desktop in the tray shows that same window again. Quitting from the tray exits the app and does not stop Colima.
+The tray shows the status of the instance the app is currently using. It does not start or stop instances. That instance is the selected profile, not necessarily one named default. The title-bar close button hides the window instead of destroying it. Open Colima Desktop in the tray shows that same window again. Quitting from the tray exits the app and does not stop Colima.
 Linux desktop environments need system tray support.
 
 ## Manage containers and images
@@ -65,9 +67,8 @@ The original tags stay in place, and the app does not overwrite a local tag that
 Select **Push image** and enter a destination such as `micl/nginx:latest`. If that tag is not already on the selected image, the app adds it first, then uploads only that tag. Existing tags stay in place. An untagged image can be pushed once a destination is entered.
 Pushes to Docker Hub use the app's signed-in account when available; other pushes use the local Docker CLI's credentials.
 For a private registry, run `docker login registry.example.com` first if needed.
-Use the account button to sign in to Docker Hub, then browse repositories and tags and pull images from My Hub. Until you sign in, the button is a generic user icon; after signing in, it shows the account initial and a signed-in mark. Docker uses browser authorization through the Docker CLI. Containerd accepts a Docker ID and personal access token without the Docker CLI.
-Credentials stay in application memory, so you must sign in again after quitting.
-Signing out in the app does not revoke access tokens Docker may have created.
+Use the account button to sign in to Docker Hub, then browse repositories and tags and pull images from My Hub. Until you sign in, the button is a generic user icon; after signing in, it shows the account initial and a signed-in mark. Sign-in opens Docker's device confirmation page and shows the one-time code in the app. It works on macOS, Linux, and Windows for both Docker and containerd, and does not use the Docker CLI. A Docker ID and personal access token can be used instead if browser sign-in cannot start.
+The sign-in is encrypted in the system credential store and restored when the app starts. It is not written to app settings. Signing out removes the saved sign-in. It does not revoke access tokens Docker may have created.
 
 ## Volumes, builds, and terminal
 

@@ -2,9 +2,11 @@
 
 [English](usage.md) | 简体中文
 
+带有 macOS 英文界面截图的逐步说明见[用户手册](user-manual.zh-CN.md)。
+
 ## 安装和启动
 
-Colima Desktop 面向 macOS 和 Linux，需要 Node.js 22.12 或更高版本。
+Colima Desktop 面向 macOS、Linux 和 Windows，需要 Node.js 22.12 或更高版本。
 从源码运行：
 
 ```bash
@@ -49,7 +51,7 @@ Docker 需要 Docker CLI；containerd 使用 `colima nerdctl`，不需要 Docker
 两种运行时都支持日志、指标、Docker Hub 镜像搜索与拉取。点击容器名称可查看属性；containerd 需使用支持相应更新参数的 nerdctl 版本才能编辑资源限制。数据卷页面支持 Docker 和 containerd。
 
 容器属性提供**编辑容器配置**，可修改名称、网络、端口、挂载、环境变量、入口点、命令和工作目录。应用时会停止该容器，并用新的启动配置再次启动，名称保持为所填名称。不会保留备份容器，也不会弹出新容器结果窗口。挂载卷继续使用；只写在容器可写层、未进入卷的数据不会保留。CPU、内存仍可原地修改，并可选择重启。Compose 或 Kubernetes 管理的容器请修改对应的源配置。
-托盘显示应用当前正在使用的实例状态，并可停止正在运行的该实例。该实例是当前选择的配置，不一定名为 default。标题栏关闭按钮只隐藏窗口，不销毁它。托盘中的“打开 Colima Desktop”会显示同一个窗口。从托盘退出才会结束应用，且不会停止实例。
+托盘显示应用当前正在使用的实例状态，不能启动或停止实例。该实例是当前选择的配置，不一定名为 default。标题栏关闭按钮只隐藏窗口，不销毁它。托盘中的“打开 Colima Desktop”会显示同一个窗口。从托盘退出才会结束应用，且不会停止实例。
 Linux 桌面环境需要支持系统托盘。
 
 ## 管理容器和镜像
@@ -76,9 +78,8 @@ Docker 可能拒绝删除仍被容器使用的镜像。
 推送至 Docker Hub 时优先使用应用内已登录的账号，其他推送沿用本机 Docker CLI 的凭据。
 私有仓库如需登录，请先运行 `docker login registry.example.com`。
 通过账户按钮登录 Docker Hub 后，可以在“我的 Hub”中浏览仓库和标签、拉取镜像。未登录时按钮是通用用户图标；登录后显示账号首字母和已登录标记。
-Docker 使用 Docker CLI 的浏览器授权；containerd 使用 Docker ID 和个人访问令牌，不需要 Docker CLI。
-登录凭据保存在应用内存中，退出应用后需要重新登录。
-应用内登出不会撤销 Docker 账户可能创建的访问令牌。
+登录会打开 Docker 的设备确认页面，并在应用中显示一次性确认码。macOS、Linux 和 Windows 上的 Docker 与 containerd 都使用同一流程，不依赖 Docker CLI。若浏览器登录无法开始，可以改用 Docker ID 和个人访问令牌。
+登录信息加密保存在系统凭据存储中，下次启动时自动恢复，不会写入应用设置。应用内登出会删除这份本地副本，但不会撤销 Docker 账户可能创建的访问令牌。
 
 ## 数据卷、构建和终端
 

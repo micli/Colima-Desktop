@@ -17,8 +17,14 @@ function commandAt(args: string[], index: number): string {
   return value;
 }
 
+function windowsStagingDirectory(prefix: string): string {
+  return process.platform === 'win32'
+    ? fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+    : fs.mkdtempSync(`C:\\temp\\${prefix}`);
+}
+
 test('Windows installation uses WSL instead of Homebrew and installs Linux releases', async (t) => {
-  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-windows-installer-'));
+  const parent = windowsStagingDirectory('colima-windows-installer-');
   const directory = path.join(parent, 'bin');
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const calls: string[][] = [];
@@ -92,7 +98,7 @@ test('Windows installation uses WSL instead of Homebrew and installs Linux relea
 });
 
 test('Windows installation accepts Ubuntu Buildx versions without a v prefix', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colima-windows-buildx-'));
+  const directory = windowsStagingDirectory('colima-windows-buildx-');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const present = new Set(['qemu-system-x86_64', 'qemu-img', 'firmware', 'docker', 'lima', 'limactl']);
   const run = async (_command: string, args: string[]) => {

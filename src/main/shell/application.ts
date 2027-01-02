@@ -13,9 +13,8 @@ import { trayMenuTemplate } from '../../tray';
 import type { TrayState } from '../../tray';
 import { showOrCreateWindow, windowCloseAction } from '../../single-instance';
 import { errorDetail } from '../../errors';
-import type { ColimaAction, ColimaOperation, ColimaSnapshot } from '../../types';
+import type { ColimaOperation, ColimaSnapshot } from '../../types';
 import type { DesktopSession } from '../session';
-import { respond } from '../ipc/result';
 
 interface ShellServices {
   session: DesktopSession;
@@ -26,18 +25,16 @@ interface ShellServices {
   hubLogin: { cancel(owner: number): void };
   buildFiles: Map<number, { profile: string; file: string }>;
   buildControllers: Map<number, AbortController>;
-  performTrayAction(action: ColimaAction): Promise<void>;
 }
 
 /**
  * Window, menu, and tray. This module owns how the app is shown. It does not
  * decide which Colima profile is selected; it reads that from DesktopSession.
- * Tray status and stop follow that profile, and stay disabled while an
- * exclusive operation is running.
+ * Tray status follows that profile.
  *
  * A tray refresh captures a request number. Starting or finishing a Colima
- * action invalidates that number so a slow snapshot cannot paint over the
- * busy or loading menu.
+ * action invalidates that number so a slow snapshot cannot overwrite a newer
+ * refresh state.
  */
 export function createApplicationShell(services: ShellServices) {
   const rendererFile = path.join(__dirname, '../renderer/index.html');
@@ -76,11 +73,10 @@ export function createApplicationShell(services: ShellServices) {
   function updateTray(): void {
     if (!tray) return;
     tray.setToolTip('Colima Desktop');
-    tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(locale, trayState, services.session.actionInProgress, {
+    tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(locale, trayState, {
       open: () => openWindow(),
       settings: () => openWindow('settings'),
       about: () => openWindow('about'),
-      perform: (action) => { void services.performTrayAction(action); },
       quit: () => app.quit()
     }, services.session.profile)));
   }
@@ -218,12 +214,3 @@ export function createApplicationShell(services: ShellServices) {
 }
 
 export type ApplicationShell = ReturnType<typeof createApplicationShell>;
-
-/** Tray actions report a localized dialog instead of an IPC result. */
-export function performTrayAction(session: DesktopSession, shell: ApplicationShell, action: ColimaAction): Promise<void> {
-  return respond(() => session.perform(action, session.profile)).then((result) => {
-    if (result.error) {
-      dialog.showErrorBox('Colima Desktop', translate(shell.locale(), result.error.key, result.error.parameters));
-    }
-  });
-}

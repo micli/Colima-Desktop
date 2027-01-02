@@ -442,7 +442,7 @@ export function Containers({ t, locale, containers, metrics, metricsFailed, load
           <dt>{t('imagePlatform')}</dt><dd>{imageDetails.image.os}/{imageDetails.image.architecture}</dd>
           <dt>{t('imageSize')}</dt><dd>{formatBytes(imageDetails.image.size, locale)}</dd>
         </dl> : <p>{t('loadingImage')}</p>}
-        <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={closeImage}>{t('close')}</button></div>
+        <div className="dialog-actions"><button type="button" className="button button-primary" autoFocus onClick={closeImage}>{t('close')}</button></div>
       </div>
     </div>}
     {logContainer && bridge && <ContainerLogs container={logContainer} bridge={bridge} t={t} onClose={() => {

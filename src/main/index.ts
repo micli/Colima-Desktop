@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import path from 'node:path';
-import { app, dialog, net, shell } from 'electron';
+import { app, dialog, net, safeStorage, shell } from 'electron';
 import { ColimaError, createColima } from './services/colimaService';
 import { createColimaInstaller } from './services/colimaInstaller';
 import { createHubService } from './services/hubService';
 import { createHubLoginService } from './services/hubLoginService';
-import hubCredentialHelperPath from './services/hubCredentialHelper.cjs?asset';
+import { createHubSessionStore, restoreHubSession } from './services/hubSessionStore';
 import { createBuildService } from './services/buildService';
 import { createContainerdBuildService } from './services/containerdBuildService';
 import { createDesktopPreferences } from './services/desktopPreferences';
@@ -18,7 +18,7 @@ import { acquireSingleInstanceLock } from '../single-instance';
 import { createWslDockerBridge } from './services/wslDockerBridge';
 import { DesktopSession } from './session';
 import type { SessionHost } from './session';
-import { createApplicationShell, performTrayAction } from './shell/application';
+import { createApplicationShell } from './shell/application';
 import type { ApplicationShell } from './shell/application';
 import { registerIpc } from './ipc/register';
 
@@ -37,12 +37,20 @@ const colimaDirectory = path.join(app.getPath('userData'), 'bin');
 const colima = createColima({ managedExecutable: path.join(colimaDirectory, 'colima') });
 const desktopPreferences = createDesktopPreferences(app.getPath('userData'));
 const installer = createColimaInstaller({ directory: colimaDirectory, request: (url, init) => net.fetch(url, init) });
-const hub = createHubService({ request: (url, init) => net.fetch(url, init) });
+const hubSessions = createHubSessionStore({
+  file: path.join(app.getPath('userData'), 'hub-session.bin'),
+  cipher: {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (value) => safeStorage.encryptString(value),
+    decrypt: (value) => safeStorage.decryptString(value)
+  }
+});
+const hub = createHubService({ request: (url, init) => net.fetch(url, init), sessions: hubSessions });
 const hubLogin = createHubLoginService({
-  helperPath: hubCredentialHelperPath,
   login: (username, secret) => hub.login(username, secret),
-  logout: () => hub.logout(),
-  openBrowser: (url) => shell.openExternal(url)
+  logout: () => hub.logout(false),
+  openBrowser: (url) => shell.openExternal(url),
+  request: (url, init) => net.fetch(url, init)
 });
 const builds = createBuildService();
 const containerdBuilds = createContainerdBuildService(path.join(app.getPath('userData'), 'containerd-builds'), colima);
@@ -110,10 +118,10 @@ if (lockError !== null) {
     containerLogs,
     hubLogin,
     buildFiles,
-    buildControllers,
-    performTrayAction: (action) => performTrayAction(session, shell, action)
+    buildControllers
   });
 
+  let hubReady = Promise.resolve();
   registerIpc({
     session,
     rendererUrl: shell.rendererUrl,
@@ -125,6 +133,7 @@ if (lockError !== null) {
     installer,
     hub,
     hubLogin,
+    hubReady: () => hubReady,
     builds,
     containerdBuilds,
     preferences: desktopPreferences,
@@ -139,6 +148,7 @@ if (lockError !== null) {
     if (app.isReady()) shell.showWindow();
   });
   app.whenReady().then(() => {
+    hubReady = restoreHubSession(hubSessions, (username, secret) => hub.login(username, secret));
     shell.start();
   });
   app.on('before-quit', (event) => {

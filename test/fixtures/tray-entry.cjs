@@ -61,7 +61,8 @@ void (async () => {
       focused: document.activeElement.id,
       visible: visiblePanels.map((panel) => panel.id),
       text: visiblePanels[0].innerText,
-      repository: visiblePanels[0].querySelector('a')?.href
+      repository: visiblePanels[0].querySelector('a')?.href,
+      links: [...visiblePanels[0].querySelectorAll('a')].map((link) => link.href)
     };
   })()`);
   assert.equal(about.title, '关于 Colima Desktop');
@@ -71,6 +72,12 @@ void (async () => {
   assert.deepEqual(about.visible, ['about-panel-basic']);
   assert.match(about.text, /Copyright \(c\) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot/);
   assert.equal(about.repository, 'https://github.com/micli/Colima-Desktop');
+  assert.match(about.text, /用户手册/);
+  assert.deepEqual(about.links, [
+    'https://github.com/micli/Colima-Desktop',
+    'https://github.com/micli/Colima-Desktop/blob/main/docs/user-manual.md',
+    'https://github.com/micli/Colima-Desktop/blob/main/docs/user-manual.zh-CN.md'
+  ]);
   const manifest = require(path.join(process.cwd(), 'package.json'));
   const lock = require(path.join(process.cwd(), 'package-lock.json'));
   assert.equal(await first.webContents.executeJavaScript('document.querySelector(".sidebar-version span").textContent'), manifest.version);

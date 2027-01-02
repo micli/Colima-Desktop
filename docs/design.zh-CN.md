@@ -2,7 +2,7 @@
 
 [English](design.md) | 简体中文
 
-Colima Desktop 是运行在本机的 Colima 图形界面。它通过 Colima CLI 管理虚拟机。
+Colima Desktop 是运行在 macOS、Linux 和 Windows 本机上的 Colima 图形界面。它通过 Colima CLI 管理虚拟机。
 容器资源走运行时端口：Docker 使用所选实例的 Socket，containerd 使用该配置档默认命名空间中的 `colima nerdctl`。不提供远程连接。在 Windows 上，套接字留在 WSL 中；主进程在 WSL 能转发时把它桥接到 `127.0.0.1`，否则桥接到 WSL 虚拟地址，不改变 macOS 和 Linux 使用的 Unix 套接字路径。
 
 ## 进程与数据流
@@ -58,7 +58,7 @@ containerd 日志会话通过虚拟机内的 `nerdctl logs` 跟随输出。读�
 命名 Docker 上下文的构建器使用 `--context`；`default` 和 `docker-container` 构建器直接使用所选实例的 Docker Socket。
 构建器偏好按实例保存，不修改 Buildx 命令行默认值。
 containerd 构建使用虚拟机内的 BuildKit 和镜像库。应用按实例保存本地构建历史，与 Buildx 历史分开。
-托盘显示当前实例的状态，并可停止正在运行的该实例。当前实例是应用正在连接和操作的配置，不一定名为 default。标题栏关闭按钮只隐藏窗口；托盘的打开操作显示同一个窗口，而不是新建一个。退出仍会关闭窗口。
+托盘显示当前实例的状态，不能启动或停止该实例。当前实例是应用正在连接和操作的配置，不一定名为 default。标题栏关闭按钮只隐藏窗口；托盘的打开操作显示同一个窗口，而不是新建一个。退出仍会关闭窗口。
 
 ## 安全边界
 
@@ -68,10 +68,10 @@ containerd 构建使用虚拟机内的 BuildKit 和镜像库。应用按实例�
 主进程负责校验操作参数；终端、日志和 Hub 的相关 IPC 还检查发送方。
 这些约束不替代对镜像、容器和挂载内容的信任判断。
 
-Docker Hub 登录使用本机 Docker CLI 的浏览器授权流程，
-通过临时 CLI 配置和内存凭据助手避免修改现有 Docker 登录配置。
-应用内登出不撤销 Docker 账户中可能创建的访问令牌。
-containerd 使用个人访问令牌登录。仓库传输通过标准输入将凭据传给虚拟机内的临时内存配置，不修改已有仓库配置。
+Docker Hub 登录在主进程中使用 Docker 的设备码流程。应用打开 `https://login.docker.com/activate`，显示一次性确认码，再用得到的 access token 换取 Hub 和仓库可接受的访问令牌。它不启动 Docker CLI，不注册自定义协议，也不写入用户的 Docker 配置。
+macOS、Linux 和 Windows 上的 Docker 与 containerd 使用同一浏览器登录。浏览器登录无法开始时，仍可使用 Docker ID 和个人访问令牌。
+用于 Hub 和仓库请求的个人访问令牌用操作系统凭据存储加密保存，并在启动时恢复。它不会写入应用设置或 Docker CLI 配置。凭据存储不可用时，登录只在本次运行的内存中保留。应用内登出会删除保存的令牌，但不撤销 Docker 账户中可能创建的访问令牌。
+containerd 的仓库传输通过标准输入将凭据传给虚拟机内的临时内存配置，不修改已有仓库配置。
 
 ## 配置与状态
 

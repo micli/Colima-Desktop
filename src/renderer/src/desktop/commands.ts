@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Colima Desktop contributors, Michael Li, and GitHub Copilot
 import { errorDetail } from '../../../errors';
 import type { ColimaGuide, ColimaOperationArgs, ColimaResult, ContainerAction, ContainerCreateRequest, ContainerCreateResult, ContainerCreateStage, ContainerSummary, ImageTarget, ImageTransferProgress } from '../../../types';
+import type { UserManualLanguage } from '../../../userManuals';
 import type { DesktopControls } from './useInstanceSession';
 import { appendLine, errorMessage, installStageKeys, LocalizedError, message, operationKey, transferState, unwrap } from './model';
 
@@ -280,6 +281,15 @@ export function createDesktopCommands(controls: DesktopControls) {
     }
   }
 
+  async function openUserManual(language: UserManualLanguage) {
+    try {
+      if (!bridge) throw new LocalizedError(message('errorBridge'));
+      await bridge.openUserManual(language);
+    } catch (error) {
+      if (mountedRef.current) setActionError(errorMessage(error));
+    }
+  }
+
   async function openColimaGuide(guide: ColimaGuide) {
     setGuideError(null);
     try {
@@ -312,6 +322,7 @@ export function createDesktopCommands(controls: DesktopControls) {
     },
     openInstallGuide,
     openProjectRepository,
+    openUserManual,
     openColimaGuide
   };
 }

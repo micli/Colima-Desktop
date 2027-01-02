@@ -151,7 +151,7 @@ export function ContainerLogs({ container, bridge, t, onClose }: {
           const element = event.currentTarget;
           if (element.scrollHeight - element.scrollTop - element.clientHeight > 8) setAutoScroll(false);
         }}>{history ? history.text : liveText || (status === 'connecting' ? '' : t('containerLogsEmpty'))}</pre>
-      <div className="dialog-actions"><button type="button" className="button" autoFocus onClick={onClose}>{t('close')}</button></div>
+      <div className="dialog-actions"><button type="button" className="button button-primary" autoFocus onClick={onClose}>{t('close')}</button></div>
     </div>
   </div>;
 }

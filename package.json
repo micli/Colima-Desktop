@@ -1,8 +1,8 @@
 {
   "name": "colima-desktop",
   "desktopName": "io.github.micli.colimadesktop.desktop",
-  "version": "1.4.0",
-  "description": "A desktop interface for Colima on macOS and Linux",
+  "version": "1.4.2",
+  "description": "A desktop interface for Colima on macOS, Linux, and Windows",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "node scripts/launch-electron.cjs dev",

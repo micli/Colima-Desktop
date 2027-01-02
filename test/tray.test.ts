@@ -3,58 +3,37 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { trayMenuTemplate } from '../src/tray';
 import type { TrayState } from '../src/tray';
-import type { ColimaAction } from '../src/types';
 
-test('tray menu reflects the default instance and can stop it', () => {
+test('tray menu shows the current instance status and basic actions', () => {
   const calls: string[] = [];
   const actions = {
     open: () => calls.push('open'),
     settings: () => calls.push('settings'),
     about: () => calls.push('about'),
-    perform: (action: ColimaAction) => calls.push(action),
     quit: () => calls.push('quit')
   };
   const ready = (status?: string): TrayState => ({
     kind: 'ready',
     snapshot: { instances: status ? [{ name: 'default', status }, { name: 'other', status: 'Running' }] : [], version: '' }
   });
-  const stopped = trayMenuTemplate('en-US', ready('Stopped'), false, actions);
-  assert.equal(stopped[0]?.label, 'Default instance: Stopped');
-  assert.equal(stopped[5]?.label, 'Stop default instance');
-  assert.equal(stopped[5]?.enabled, false);
+  const stopped = trayMenuTemplate('en-US', ready('Stopped'), actions);
+  assert.equal(stopped[0]?.label, 'Current instance: Stopped');
+  assert.equal(stopped.length, 7);
+  assert.equal(stopped.some((item) => 'label' in item && item.label === 'Stop default instance'), false);
   stopped[3]?.click?.({} as never, {} as never, {} as never);
   assert.deepEqual(calls, ['settings']);
 
-  const running = trayMenuTemplate('zh-CN', ready('Running'), false, actions);
-  assert.equal(running[0]?.label, '默认实例: 运行中');
-  assert.equal(running[5]?.label, '停止默认实例');
-  assert.equal(running[5]?.enabled, true);
-  running[5]?.click?.({} as never, {} as never, {} as never);
-  assert.deepEqual(calls, ['settings', 'stop']);
-  assert.equal(trayMenuTemplate('en-US', ready(), false, actions)[0]?.label, 'Default instance: No instances');
-  assert.equal(trayMenuTemplate('en-US', ready(), false, actions)[5]?.enabled, false);
-  for (const state of [ready('Starting'), { kind: 'loading' }, { kind: 'unavailable' }] satisfies TrayState[]) {
-    assert.equal(trayMenuTemplate('en-US', state, false, actions)[5]?.enabled, false);
-  }
-  assert.equal(trayMenuTemplate('en-US', ready('Running'), true, actions)[5]?.enabled, false);
-  const stoppedIncus = trayMenuTemplate('en-US', {
-    kind: 'ready', snapshot: { instances: [{ name: 'default', status: 'Stopped', runtime: 'incus' }], version: '' }
-  }, false, actions);
-  assert.equal(stoppedIncus[5]?.enabled, false);
-  const runningIncus = trayMenuTemplate('en-US', {
-    kind: 'ready', snapshot: { instances: [{ name: 'default', status: 'Running', runtime: 'incus' }], version: '' }
-  }, false, actions);
-  assert.equal(runningIncus[5]?.enabled, true);
+  const running = trayMenuTemplate('zh-CN', ready('Running'), actions);
+  assert.equal(running[0]?.label, '当前实例: 运行中');
+  assert.equal(trayMenuTemplate('en-US', ready(), actions)[0]?.label, 'Current instance: No instances');
 });
 
 test('tray menu follows the selected instance rather than a profile named default', () => {
-  const calls: string[] = [];
   const actions = {
-    open: () => calls.push('open'),
-    settings: () => calls.push('settings'),
-    about: () => calls.push('about'),
-    perform: (action: ColimaAction) => calls.push(action),
-    quit: () => calls.push('quit')
+    open: () => {},
+    settings: () => {},
+    about: () => {},
+    quit: () => {}
   };
   const running: TrayState = {
     kind: 'ready',
@@ -66,12 +45,8 @@ test('tray menu follows the selected instance rather than a profile named defaul
       version: ''
     }
   };
-  const selected = trayMenuTemplate('zh-CN', running, false, actions, 'windows-validation');
-  assert.equal(selected[0]?.label, '默认实例: windows-validation · 运行中');
-  assert.equal(selected[5]?.label, '停止默认实例');
-  assert.equal(selected[5]?.enabled, true);
-  selected[5]?.click?.({} as never, {} as never, {} as never);
-  assert.deepEqual(calls, ['stop']);
+  const selected = trayMenuTemplate('zh-CN', running, actions, 'windows-validation');
+  assert.equal(selected[0]?.label, '当前实例: windows-validation · 运行中');
 
   const stopped = trayMenuTemplate('en-US', {
     kind: 'ready',
@@ -82,10 +57,8 @@ test('tray menu follows the selected instance rather than a profile named defaul
       ],
       version: ''
     }
-  }, false, actions, 'windows-validation');
-  assert.equal(stopped[0]?.label, 'Default instance: windows-validation · Stopped');
-  assert.equal(stopped[5]?.enabled, false);
-  assert.equal(trayMenuTemplate('zh-CN', running, true, actions, 'windows-validation')[5]?.enabled, false);
-  assert.equal(trayMenuTemplate('zh-CN', { kind: 'loading' }, false, actions, 'windows-validation')[0]?.label,
-    '默认实例: windows-validation · 正在读取 Colima 状态…');
+  }, actions, 'windows-validation');
+  assert.equal(stopped[0]?.label, 'Current instance: windows-validation · Stopped');
+  assert.equal(trayMenuTemplate('zh-CN', { kind: 'loading' }, actions, 'windows-validation')[0]?.label,
+    '当前实例: windows-validation · 正在读取 Colima 状态…');
 });

@@ -26,30 +26,31 @@ permissions:
   contents: read
 
 jobs:
+  select:
+    name: Select platforms
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
+    steps:
+      - id: platforms
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.platforms }}" == "windows" ]]; then
+            matrix='[{"target":"windows","runner":"windows-2022","arch":"x64"}]'
+          else
+            matrix='[{"target":"macos","runner":"macos-15","arch":"arm64"},{"target":"macos","runner":"macos-15-intel","arch":"x64"},{"target":"linux","runner":"ubuntu-24.04","arch":"x64"},{"target":"linux","runner":"ubuntu-24.04-arm","arch":"arm64"},{"target":"windows","runner":"windows-2022","arch":"x64"}]'
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
   package:
     name: Package ${{ matrix.target }}
-    if: ${{ inputs.platforms != 'windows' || matrix.target == 'windows' }}
+    needs: select
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: macos
-            runner: macos-15
-            arch: arm64
-          - target: macos
-            runner: macos-15-intel
-            arch: x64
-          - target: linux
-            runner: ubuntu-24.04
-            arch: x64
-          - target: linux
-            runner: ubuntu-24.04-arm
-            arch: arm64
-          - target: windows
-            runner: windows-2022
-            arch: x64
+        include: ${{ fromJson(needs.select.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -82,6 +82,7 @@ export const ipcChannels = {
   buildOutput: 'builds:output',
   openInstallGuide: 'app:open-install-guide',
   openProjectRepository: 'app:open-project-repository',
+  openUserManual: 'app:open-user-manual',
   openColimaGuide: 'app:open-colima-guide',
   openDockerEngineDocs: 'app:open-docker-engine-docs',
   setLocale: 'app:set-locale',

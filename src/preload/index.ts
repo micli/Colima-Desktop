@@ -146,6 +146,7 @@ const desktop: DesktopBridge = {
   },
   openInstallGuide: () => invoke<void>(ipcChannels.openInstallGuide),
   openProjectRepository: () => invoke<void>(ipcChannels.openProjectRepository),
+  openUserManual: (language) => invoke<void>(ipcChannels.openUserManual, language),
   openColimaGuide: (guide) => invoke<void>(ipcChannels.openColimaGuide, guide),
   openDockerEngineDocs: () => invoke<void>(ipcChannels.openDockerEngineDocs),
   startTerminal: (id, target, size) => invoke<ColimaResult<void>>(ipcChannels.terminalStart, id, target, size),

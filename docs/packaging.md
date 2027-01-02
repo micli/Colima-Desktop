@@ -25,7 +25,7 @@ Run each command on its target operating system. The target architecture matches
 The command runs type checks and builds the app, then creates a new directory under `release/`
 without overwriting previous builds. The final `Packaged application` message gives the output directory.
 
-* The macOS output contains `Colima Desktop.app`. Its default ad hoc signature is not notarized or suitable for direct distribution
+* The macOS output contains `Colima Desktop.app`. Release builds are Developer ID signed and notarized. A local build without signing credentials has only an ad hoc signature and is not suitable for direct distribution
 * The Linux output contains the `colima-desktop` executable, PNG icon, and desktop entry
 * The Windows output contains an executable and ICO icon, but is unsigned. When Visual Studio is installed, packaging copies its latest VC++ runtime DLLs beside the executable. GitHub Actions requires those DLLs. Colima installation uses WSL, and Docker API calls use a localhost bridge to the guest socket
 
@@ -135,8 +135,9 @@ npm run package:all
 The command waits for the selected jobs and, if all succeed, downloads their output to `release/github-<run-id>/`.
 macOS output is a DMG containing the app and an Applications shortcut, Windows output is a ZIP,
 and Linux output is a `.tar.gz` file.
-By default, the macOS app is ad hoc signed, the DMG is unsigned and not notarized,
-and the Windows output is unsigned. The Windows archive includes the Visual Studio VC++ runtime DLLs used by the runner, so the app can start on a machine that does not have Visual Studio installed.
+Published macOS apps and disk images are Developer ID signed and notarized. Build them with `npm run package:all -- --sign-macos`.
+Without those credentials, the app has only an ad hoc signature and the disk image is unsigned and not notarized.
+The Windows output is unsigned. The Windows archive includes the Visual Studio VC++ runtime DLLs used by the runner, so the app can start on a machine that does not have Visual Studio installed.
 Update the Linux desktop entry paths after downloading or moving the app, as described in [Local builds](#local-builds).
 
 To build only the Windows x64 app, choose **windows** for Platforms in the workflow UI, or run:
@@ -147,7 +148,7 @@ npm run package:windows:ci
 
 That dispatches the same workflow with `platforms=windows` and downloads `ColimaDesktop-windows-x64.zip`. The workflow file must already be on the default branch, and the selected branch must be pushed.
 
-### Optional: sign and notarize the macOS artifact
+### Sign and notarize the macOS release
 
 1. In Keychain Access, export the Developer ID Application certificate and its private key together as a password-protected `.p12`.
    A `.cer` file alone does not include the private key needed for signing.
